@@ -1,4 +1,4 @@
-module tlsscan
+module github.com/daemonhorn/pq-scan
 
 go 1.27.4
 

@@ -1,0 +1,185 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"io"
+	"net"
+	"strings"
+	"testing"
+	"time"
+)
+
+func fakeInit(kex ...string) *kexInit {
+	return &kexInit{Kex: kex, HostKey: []string{"ecdsa-sha2-nistp384"},
+		EncC2S: []string{"aes256-gcm@openssh.com"}, EncS2C: []string{"aes256-gcm@openssh.com"},
+		MacC2S: []string{"hmac-sha2-512"}, MacS2C: []string{"hmac-sha2-512"}}
+}
+
+// OpenSSH cannot be configured with ML-KEM-1024 or ML-DSA yet, so grade
+// synthetic server descriptions directly.
+func TestGradeMLKEM1024(t *testing.T) {
+	res := &probeResult{banner: "SSH-2.0-x", init: fakeInit("mlkem1024nistp384-sha384", "ext-info-s", "kex-strict-s-v00@openssh.com")}
+	r2 := gradeServer(res, 2)
+	want(t, r2, "kex", gPass)
+	want(t, r2, "kexweak", gPass) // pseudo-algorithms are not weak methods
+	// CNSA 1.0 ignores PQ methods but then has no ECDH P-384 to rely on.
+	r1 := gradeServer(res, 1)
+	want(t, r1, "kex", gFail)
+	want(t, r1, "kexweak", gPass)
+}
+
+func TestGradeMLKEM1024WithClassicalExtras(t *testing.T) {
+	res := &probeResult{banner: "SSH-2.0-x", init: fakeInit("mlkem1024nistp384-sha384", "ecdh-sha2-nistp384")}
+	want(t, gradeServer(res, 2), "kex", gPass)
+	want(t, gradeServer(res, 2), "kexweak", gFail) // classical left enabled
+	want(t, gradeServer(res, 1), "kex", gPass)
+}
+
+func TestGradeMLDSAHostKey(t *testing.T) {
+	for _, tc := range []struct {
+		alg    string
+		v1, v2 grade
+	}{
+		{"ssh-mldsa87", gWarn, gPass}, {"ssh-mldsa65", gFail, gFail},
+		{"ecdsa-sha2-nistp384", gPass, gWarn}, {"ecdsa-sha2-nistp384-cert-v01@openssh.com", gPass, gWarn},
+		{"ecdsa-sha2-nistp521", gWarn, gWarn}, {"ecdsa-sha2-nistp256", gFail, gFail},
+		{"ssh-ed25519", gFail, gFail}, {"sk-ssh-ed25519@openssh.com", gFail, gFail}, {"ssh-dss", gFail, gFail},
+		{"ssh-rsa", gFail, gFail}, {"rsa-sha2-256", gFail, gFail},
+	} {
+		if g, n := gradeHostKey(tc.alg, 0, 1); g != tc.v1 {
+			t.Errorf("v1 %s = %s (%s), want %s", tc.alg, g, n, tc.v1)
+		}
+		if g, n := gradeHostKey(tc.alg, 0, 2); g != tc.v2 {
+			t.Errorf("v2 %s = %s (%s), want %s", tc.alg, g, n, tc.v2)
+		}
+	}
+}
+
+func TestGradeSSHv1Banner(t *testing.T) {
+	for banner, want_ := range map[string]grade{"SSH-2.0-OpenSSH_10": gPass, "SSH-1.99-OpenSSH_3": gFail, "SSH-1.5-old": gFail} {
+		r := gradeServer(&probeResult{banner: banner, init: fakeInit("ecdh-sha2-nistp384")}, 1)
+		want(t, r, "ver", want_)
+	}
+}
+
+func TestGradeCipherAndMAC(t *testing.T) {
+	in := fakeInit("ecdh-sha2-nistp384")
+	in.EncC2S, in.EncS2C = []string{"chacha20-poly1305@openssh.com"}, []string{"aes128-ctr"}
+	in.MacC2S, in.MacS2C = []string{"hmac-sha2-256"}, []string{"hmac-sha1"}
+	r := gradeServer(&probeResult{banner: "SSH-2.0-x", init: in}, 1)
+	want(t, r, "cipher", gFail) // nothing approved
+	want(t, r, "mac", gFail)
+	in.EncC2S = []string{"aes256-ctr", "chacha20-poly1305@openssh.com"}
+	want(t, gradeServer(&probeResult{banner: "SSH-2.0-x", init: in}, 1), "cipher", gWarn) // approved + extras
+}
+
+func TestKexClassification(t *testing.T) {
+	for k, pq := range map[string]bool{
+		"mlkem768x25519-sha256": true, "sntrup761x25519-sha512@openssh.com": true, "mlkem1024nistp384-sha384": true,
+		"curve25519-sha256": false, "ecdh-sha2-nistp384": false, "diffie-hellman-group16-sha512": false,
+	} {
+		if isPQKex(k) != pq {
+			t.Errorf("isPQKex(%s) = %v", k, !pq)
+		}
+	}
+	if !isMLKEM1024("mlkem1024nistp384-sha384") || isMLKEM1024("mlkem768x25519-sha256") {
+		t.Error("isMLKEM1024 wrong")
+	}
+	for _, k := range []string{"diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1", "curve25519-sha256"} {
+		if ap, w := classicalKex(k); ap || w {
+			t.Errorf("%s must be non-approved", k)
+		}
+	}
+	if _, w := classicalKex("diffie-hellman-group-exchange-sha256"); !w {
+		t.Error("group-exchange-sha256 should warn (modulus unverifiable)")
+	}
+}
+
+// serveBytes accepts one connection, writes data, and returns the target.
+func serveBytes(t *testing.T, data []byte) target {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		io.Copy(io.Discard, io.LimitReader(c, 0))
+		c.Write(data)
+		time.Sleep(200 * time.Millisecond)
+	}()
+	_, port, _ := net.SplitHostPort(l.Addr().String())
+	return target{host: "127.0.0.1", port: port}
+}
+
+func kexinitPacket(in *kexInit) []byte {
+	p := append([]byte{msgKexInit}, make([]byte, 16)...)
+	for _, l := range [][]string{in.Kex, in.HostKey, in.EncC2S, in.EncS2C, in.MacC2S, in.MacS2C, in.CompC2S, in.CompS2C, nil, nil} {
+		p = putString(p, []byte(strings.Join(l, ",")))
+	}
+	p = append(p, 0, 0, 0, 0, 0)
+	var buf strings.Builder
+	w := writerFunc(func(b []byte) (int, error) { return buf.WriteString(string(b)) })
+	writePacket(w, p)
+	return []byte(buf.String())
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
+
+func TestProbeParsesKexInitAfterPreBanner(t *testing.T) {
+	in := fakeInit("mlkem768x25519-sha256", "curve25519-sha256")
+	in.HostKey = []string{"ssh-ed25519"} // no RSA: no second connection needed
+	data := append([]byte("Welcome to the test server\r\nSSH-2.0-TestSSH_1.0 comment\r\n"), kexinitPacket(in)...)
+	res, err := probe(context.Background(), serveBytes(t, data), 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.banner != "SSH-2.0-TestSSH_1.0 comment" || software(res.banner) != "TestSSH_1.0" {
+		t.Errorf("banner = %q software=%q", res.banner, software(res.banner))
+	}
+	if strings.Join(res.init.Kex, ",") != "mlkem768x25519-sha256,curve25519-sha256" {
+		t.Errorf("kex = %v", res.init.Kex)
+	}
+}
+
+func TestProbeRejectsNonSSH(t *testing.T) {
+	_, err := probe(context.Background(), serveBytes(t, []byte("HTTP/1.1 400 Bad Request\r\n\r\n")), 3*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "not an SSH server") {
+		t.Fatalf("err = %v, want not an SSH server", err)
+	}
+}
+
+func TestReadPacketBounds(t *testing.T) {
+	var l [4]byte
+	binary.BigEndian.PutUint32(l[:], 1<<30)
+	if _, err := readPacket(bufio.NewReader(strings.NewReader(string(l[:])))); err == nil {
+		t.Error("oversized packet length must be rejected")
+	}
+}
+
+func TestApplyIPMode(t *testing.T) {
+	in := []target{{host: "example.com", port: "22"}, {host: "1.2.3.4", port: "22"}, {host: "::1", port: "2222"}}
+	if got := applyIPMode(in, ipDefault); len(got) != 3 || got[0].network != "" || got[0].dialNetwork() != "tcp" {
+		t.Errorf("default mode must not change targets: %+v", got)
+	}
+	var order []string
+	for _, g := range applyIPMode(in, ipDualStack) {
+		order = append(order, g.String())
+	}
+	want_ := "example.com:22 [v4] example.com:22 [v6] 1.2.3.4:22 [v4] [::1]:2222 [v6]"
+	if strings.Join(order, " ") != want_ {
+		t.Errorf("dual-stack = %v", order)
+	}
+	if _, err := pickIPMode(true, true, false); err == nil {
+		t.Error("-4 with -6 must be an error")
+	}
+}

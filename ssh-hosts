@@ -1,0 +1,8 @@
+# Public SSH endpoints to scan with sshscan. One host per line; optional :port (default 22).
+# Lines starting with # are ignored.
+github.com
+gitlab.com
+bitbucket.org
+codeberg.org
+git.sr.ht
+ssh.dev.azure.com

@@ -1,2 +1,4 @@
-tlsscan
+/tlsscan
+/sshscan
+/bin/
 *.out
