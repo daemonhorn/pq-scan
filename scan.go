@@ -33,8 +33,11 @@ var (
 	cnsa2Groups = []tls.CurveID{tls.SecP384r1MLKEM1024, tls.MLKEM1024}
 	// cnsa1Groups are the classical groups CNSA 1.0 allows.
 	cnsa1Groups = []tls.CurveID{tls.CurveP384, tls.CurveP521}
-	// nonApprovedGroups are groups the advisory says to remove.
-	nonApprovedGroups = []tls.CurveID{tls.X25519, tls.CurveP256, tls.X25519MLKEM768, tls.SecP256r1MLKEM768}
+	// weakGroupsV1: groups CNSA 1.0 does not allow (anything but P-384).
+	weakGroupsV1 = []tls.CurveID{tls.X25519, tls.CurveP256}
+	// weakGroupsV2: everything but ML-KEM-1024 groups. Classical groups count
+	// because the advisory (§5) says not to leave non-PQC defaults enabled.
+	weakGroupsV2 = []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521, tls.X25519MLKEM768, tls.SecP256r1MLKEM768}
 )
 
 func isPQ(id tls.CurveID) bool {
@@ -100,13 +103,14 @@ type result struct {
 	certErr       error // nil = chain verified
 	certChain     []*x509.Certificate
 	verifiedChain []*x509.Certificate // set when certErr == nil
-	cnsa          *cnsaReport         // set with --cnsa
+	cnsa1, cnsa2  *cnsaReport         // set with --cnsa-v1 / --cnsa-v2
 }
 
 type scanner struct {
 	timeout time.Duration
 	roots   *x509.CertPool // nil = OS trust store
-	cnsa    bool
+	cnsa1   bool           // grade against CNSA 1.0
+	cnsa2   bool           // grade against CNSA 2.0
 }
 
 // handshake dials t and completes a TLS handshake offering h. Verification is
@@ -170,8 +174,11 @@ func (s *scanner) scan(ctx context.Context, t target) result {
 	r.certChain = st.PeerCertificates
 	r.certErr, r.verifiedChain = s.verify(t, st.PeerCertificates)
 
-	if s.cnsa {
-		r.cnsa = s.gradeCNSA(ctx, t, &r)
+	if s.cnsa1 {
+		r.cnsa1 = s.gradeCNSA(ctx, t, &r, cnsa1)
+	}
+	if s.cnsa2 {
+		r.cnsa2 = s.gradeCNSA(ctx, t, &r, cnsa2)
 	}
 	return r
 }

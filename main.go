@@ -66,8 +66,11 @@ func (r result) summary() string {
 		cert = "CERT=INVALID (" + shortErr(r.certErr) + ")"
 	}
 	line := fmt.Sprintf("%-32s %-7s %-34s %s", r.t, versionName(r.version), pq, cert)
-	if r.cnsa != nil {
-		line += "  CNSA=" + r.cnsa.short()
+	if r.cnsa1 != nil {
+		line += "  CNSA1=" + r.cnsa1.short()
+	}
+	if r.cnsa2 != nil {
+		line += "  CNSA2=" + r.cnsa2.short()
 	}
 	return line
 }
@@ -106,9 +109,12 @@ func (r result) verbose() string {
 	} else {
 		fmt.Fprintf(&b, "    cert verified: yes (chain of %d to a trusted root)\n", len(r.verifiedChain))
 	}
-	if r.cnsa != nil {
-		for _, k := range r.cnsa.checks {
-			fmt.Fprintf(&b, "    cnsa %-7s %-5s %s\n", k.name+":", k.g, k.note)
+	for _, rep := range []*cnsaReport{r.cnsa1, r.cnsa2} {
+		if rep == nil {
+			continue
+		}
+		for _, k := range rep.checks {
+			fmt.Fprintf(&b, "    cnsa%d %-7s %-5s %s\n", rep.profile, k.name+":", k.g, k.note)
 		}
 	}
 	return b.String()
@@ -171,10 +177,11 @@ func main() {
 		timeout   = flag.Duration("t", 10*time.Second, "timeout per handshake")
 		verbose   = flag.Bool("verbose", false, "print detailed multi-line output per host")
 		jsonOut   = flag.Bool("json", false, "emit one JSON object per host (JSON Lines), always fully detailed")
-		cnsa      = flag.Bool("cnsa", false, "grade each host against NSA CNSA 1.0/2.0 criteria (PP-26-4956); adds ~7 probes per host")
+		cnsa1     = flag.Bool("cnsa-v1", false, "grade each host against NSA CNSA 1.0 (PP-26-4956); adds ~7 probes per host")
+		cnsa2     = flag.Bool("cnsa-v2", false, "grade each host against NSA CNSA 2.0 (PP-26-4956); adds ~7 probes per host")
 	)
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: %s [--verbose] [--json] [--cnsa] [-f scan-hosts] [-CAfile ca.pem] [-c N] [-t 10s]\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "usage: %s [--verbose] [--json] [--cnsa-v1] [--cnsa-v2] [-f scan-hosts] [-CAfile ca.pem] [-c N] [-t 10s]\n", os.Args[0])
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -199,7 +206,7 @@ func main() {
 		*conc = 1
 	}
 
-	s := &scanner{timeout: *timeout, roots: roots, cnsa: *cnsa}
+	s := &scanner{timeout: *timeout, roots: roots, cnsa1: *cnsa1, cnsa2: *cnsa2}
 	ctx := context.Background()
 
 	// Scan concurrently but print in input order as results become ready.

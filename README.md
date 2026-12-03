@@ -30,17 +30,18 @@ go build -o tlsscan .
 | `-t` | 10s | timeout per handshake |
 | `--verbose` | off | cipher suite, ALPN, probe results, cert details |
 | `--json` | off | one JSON object per host (JSON Lines), always fully detailed; `--verbose` is ignored |
-| `--cnsa` | off | grade each host against the NSA CNSA 1.0/2.0 criteria (see below) |
+| `--cnsa-v1` | off | grade each host against NSA CNSA 1.0 (see below) |
+| `--cnsa-v2` | off | grade each host against NSA CNSA 2.0 (see below); may be combined with `--cnsa-v1` |
 
 Output is in input order.
 
 ### JSON output
 
-`./tlsscan --json --cnsa | jq -c 'select(.cnsa.overall=="FAIL") | .host'`
+`./tlsscan --json --cnsa-v2 | jq -c 'select(.cnsa_v2.overall=="FAIL") | .host'`
 
 Fields: `host`, `port`, `error` (only when no handshake succeeded), `tls_version`, `cipher_suite`, `alpn`,
 `pq{supported,group}`, `cert{valid,error,subject,issuer,not_before,not_after,key_algorithm,signature_algorithm,san_count,chain_sent,verified_chain_length}`
-and, with `--cnsa`, `cnsa{overall,checks[{name,grade,note}]}`. Inapplicable fields are omitted.
+and, with `--cnsa-v1` / `--cnsa-v2`, `cnsa_v1` / `cnsa_v2` `{overall,checks[{name,grade,note}]}`. Inapplicable fields are omitted.
 
 ## How it works
 
@@ -48,24 +49,25 @@ and, with `--cnsa`, `cnsa{overall,checks[{name,grade,note}]}`. Inapplicable fiel
 2. If that fails, a second handshake with default groups determines the TLS version.
 3. Handshakes skip Go's built-in verification; the chain and host name are verified afterwards, so a bad certificate never hides the version/PQ result. Each line reports both.
 
-## `--cnsa`: NSA CNSA grading
+## `--cnsa-v1` / `--cnsa-v2`: NSA CNSA grading
 
-Adds a `CNSA=` column grading each host against the externally observable criteria in NSA
-*Immediate Actions to Push Toward Post-Quantum* (PP-26-4956, Dec 2026). Roughly 7 extra probes per host.
+Adds a `CNSA1=` and/or `CNSA2=` column grading each host against the externally observable criteria in NSA
+*Immediate Actions to Push Toward Post-Quantum* (PP-26-4956, Dec 2026), using the algorithm table for that
+suite (Appendix Table II for CNSA 1.0, Table I for CNSA 2.0). Roughly 7 extra probes per profile per host.
 
 ```
-google.com:443   TLS1.3  PQ=yes (X25519MLKEM768)  CERT=ok  CNSA=FAIL[ver,groups,cert]
+google.com:443   TLS1.3  PQ=yes (X25519MLKEM768)  CERT=ok  CNSA1=FAIL[ver,kex,groups,cert]  CNSA2=FAIL[ver,groups,cert]
 ```
 
-`--cnsa --verbose` prints each criterion:
+`--verbose` prints each criterion. The two profiles differ like this (all checks: PASS / WARN / FAIL):
 
-| Check | Source | PASS | WARN | FAIL |
-|---|---|---|---|---|
-| `ver` | §2 | TLS 1.3, TLS 1.0/1.1 rejected | TLS 1.2 (only with CNSA 1.0 algorithms) | accepts TLS 1.0/1.1 |
-| `kex` | §2, Appendix | accepts `MLKEM1024` / `SecP384r1MLKEM1024` | only classical P-384/P-521 (CNSA 1.0 interim) | neither (incl. ML-KEM-768 only) |
-| `groups` | §2, §5 | rejects X25519, P-256, ML-KEM-768 hybrids | probe inconclusive | accepts any of those |
-| `suite` | Appendix | only AES-256-GCM-SHA384 | AES-256 accepted but AES-128/ChaCha20 also on | AES-256 not accepted |
-| `cert` | §3, §4, Appendix | whole chain: RSA >= 3072 or ECDSA P-384/P-521 or ML-DSA-87, SHA-384/512 signatures | RSA-2048 (legacy) | P-256, Ed25519, DSA, SHA-256 signatures, other ML-DSA sets |
+| Check | CNSA 1.0 | CNSA 2.0 |
+|---|---|---|
+| `ver` (§2) | TLS 1.3 or 1.2 passes; accepting TLS 1.0/1.1 fails | only TLS 1.3 passes; TLS 1.2 or accepting 1.0/1.1 fails |
+| `kex` (§2) | ECDH **P-384** accepted passes; P-521 only warns; else fails. PQ not required | **ML-KEM-1024** (`MLKEM1024` / `SecP384r1MLKEM1024`) passes; classical only or ML-KEM-768 only fails |
+| `groups` (§2, §5) | fails if X25519 or P-256 accepted | fails if anything but ML-KEM-1024 groups accepted (incl. classical P-384/P-521, ML-KEM-768 hybrids) |
+| `suite` (App.) | only AES-256-GCM-SHA384 passes; AES-128/ChaCha20 also enabled warns; no AES-256 fails | same |
+| `cert` (§3, §4, App.) | whole chain: RSA >= 3072 or ECDSA P-384 with SHA-384 passes; RSA-2048, P-521 or SHA-512 warns; P-256, Ed25519, DSA, SHA-256 fail; ML-DSA-87 warns (outside CNSA 1.0) | **ML-DSA-87** passes; classical RSA >= 3072 / P-384 / P-521 with SHA-384/512 warns (CNSA 2.0 requires ML-DSA-87); weaker fails |
 
 A host's overall grade is its worst check; the column lists the checks at that grade.
 Probes that time out are graded WARN ("inconclusive"), not FAIL.

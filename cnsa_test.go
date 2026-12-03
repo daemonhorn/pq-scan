@@ -19,18 +19,19 @@ import (
 	"time"
 )
 
-func cnsaScan(t *testing.T, cfg *tls.Config, p pki) *cnsaReport {
+// cnsaScan scans a local server under both profiles and returns each report.
+func cnsaScan(t *testing.T, cfg *tls.Config, p pki) (v1, v2 *cnsaReport) {
 	t.Helper()
 	tgt := serve(t, cfg)
-	s := &scanner{timeout: 5 * time.Second, roots: p.pool, cnsa: true}
+	s := &scanner{timeout: 5 * time.Second, roots: p.pool, cnsa1: true, cnsa2: true}
 	r := s.scan(context.Background(), tgt)
 	if r.err != nil {
 		t.Fatalf("scan error: %v", r.err)
 	}
-	if r.cnsa == nil {
-		t.Fatal("no cnsa report")
+	if r.cnsa1 == nil || r.cnsa2 == nil {
+		t.Fatal("missing cnsa report")
 	}
-	return r.cnsa
+	return r.cnsa1, r.cnsa2
 }
 
 func want(t *testing.T, rep *cnsaReport, name string, g grade) {
@@ -38,7 +39,7 @@ func want(t *testing.T, rep *cnsaReport, name string, g grade) {
 	for _, k := range rep.checks {
 		if k.name == name {
 			if k.g != g {
-				t.Errorf("%s = %s (%s), want %s", name, k.g, k.note, g)
+				t.Errorf("%v %s = %s (%s), want %s", rep.profile, name, k.g, k.note, g)
 			}
 			return
 		}
@@ -46,82 +47,102 @@ func want(t *testing.T, rep *cnsaReport, name string, g grade) {
 	t.Errorf("no %s check in %v", name, rep.checks)
 }
 
-func TestCNSAFullyApprovedKex(t *testing.T) {
-	p := newPKICurve(t, elliptic.P384(), time.Now().Add(24*time.Hour))
-	rep := cnsaScan(t, &tls.Config{
+func wantAll(t *testing.T, rep *cnsaReport, ver, kex, groups, suite, cert grade) {
+	t.Helper()
+	want(t, rep, "ver", ver)
+	want(t, rep, "kex", kex)
+	want(t, rep, "groups", groups)
+	want(t, rep, "suite", suite)
+	want(t, rep, "cert", cert)
+}
+
+func p384PKI(t *testing.T) pki { return newPKICurve(t, elliptic.P384(), time.Now().Add(24*time.Hour)) }
+
+// ML-KEM-1024 server with a P-384 cert. Go servers cannot restrict TLS 1.3
+// suites, so suite is always WARN here.
+func TestCNSAMLKEM1024Server(t *testing.T) {
+	p := p384PKI(t)
+	v1, v2 := cnsaScan(t, &tls.Config{
 		Certificates:     []tls.Certificate{p.leaf},
 		CurvePreferences: []tls.CurveID{tls.SecP384r1MLKEM1024},
 	}, p)
-	want(t, rep, "ver", gPass)
-	want(t, rep, "kex", gPass)
-	want(t, rep, "groups", gPass)
-	want(t, rep, "cert", gPass)
-	want(t, rep, "suite", gWarn) // Go servers cannot restrict TLS 1.3 suites
-	if got := rep.short(); got != "WARN[suite]" {
-		t.Errorf("short = %q, want WARN[suite]", got)
+	// CNSA 2.0: everything but the classical cert passes.
+	wantAll(t, v2, gPass, gPass, gPass, gWarn, gWarn)
+	if got := v2.short(); got != "WARN[suite,cert]" {
+		t.Errorf("v2 short = %q", got)
 	}
+	// CNSA 1.0 requires classical ECDH P-384, which this server refuses.
+	wantAll(t, v1, gPass, gFail, gPass, gWarn, gPass)
+}
+
+func TestCNSAClassicalP384Server(t *testing.T) {
+	p := p384PKI(t)
+	v1, v2 := cnsaScan(t, &tls.Config{
+		Certificates:     []tls.Certificate{p.leaf},
+		CurvePreferences: []tls.CurveID{tls.CurveP384},
+	}, p)
+	wantAll(t, v1, gPass, gPass, gPass, gWarn, gPass)
+	// CNSA 2.0 rejects classical key exchange and non-PQC defaults.
+	wantAll(t, v2, gPass, gFail, gFail, gWarn, gWarn)
 }
 
 func TestCNSAWeakKexAndP256Cert(t *testing.T) {
 	p := newPKI(t, time.Now().Add(24*time.Hour)) // P-256 cert
-	rep := cnsaScan(t, &tls.Config{
+	v1, v2 := cnsaScan(t, &tls.Config{
 		Certificates:     []tls.Certificate{p.leaf},
 		CurvePreferences: []tls.CurveID{tls.X25519},
 	}, p)
-	want(t, rep, "kex", gFail)
-	want(t, rep, "groups", gFail)
-	want(t, rep, "cert", gFail)
-	if got := rep.short(); got != "FAIL[kex,groups,cert]" {
-		t.Errorf("short = %q", got)
+	for _, rep := range []*cnsaReport{v1, v2} {
+		want(t, rep, "kex", gFail)
+		want(t, rep, "groups", gFail)
+		want(t, rep, "cert", gFail)
+		if got := rep.short(); got != "FAIL[kex,groups,cert]" {
+			t.Errorf("%v short = %q", rep.profile, got)
+		}
 	}
 }
 
 func TestCNSAKex768OnlyFails(t *testing.T) {
-	p := newPKICurve(t, elliptic.P384(), time.Now().Add(24*time.Hour))
-	rep := cnsaScan(t, &tls.Config{
+	p := p384PKI(t)
+	v1, v2 := cnsaScan(t, &tls.Config{
 		Certificates:     []tls.Certificate{p.leaf},
 		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
 	}, p)
-	want(t, rep, "kex", gFail)
-	for _, k := range rep.checks {
+	want(t, v2, "kex", gFail)
+	want(t, v1, "kex", gFail)
+	for _, k := range v2.checks {
 		if k.name == "kex" && !strings.Contains(k.note, "ML-KEM-768") {
 			t.Errorf("note should mention ML-KEM-768: %q", k.note)
 		}
 	}
 }
 
-func TestCNSAClassicalP384Warns(t *testing.T) {
-	p := newPKICurve(t, elliptic.P384(), time.Now().Add(24*time.Hour))
-	rep := cnsaScan(t, &tls.Config{
-		Certificates:     []tls.Certificate{p.leaf},
-		CurvePreferences: []tls.CurveID{tls.CurveP384},
-	}, p)
-	want(t, rep, "kex", gWarn)
-	want(t, rep, "groups", gPass)
-}
-
-func TestCNSATLS12CNSA1Suite(t *testing.T) {
-	p := newPKICurve(t, elliptic.P384(), time.Now().Add(24*time.Hour))
-	rep := cnsaScan(t, &tls.Config{
+func TestCNSATLS12(t *testing.T) {
+	p := p384PKI(t)
+	v1, v2 := cnsaScan(t, &tls.Config{
 		Certificates:     []tls.Certificate{p.leaf},
 		MaxVersion:       tls.VersionTLS12,
 		CurvePreferences: []tls.CurveID{tls.CurveP384},
 		CipherSuites:     []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384},
 	}, p)
-	want(t, rep, "ver", gWarn)
-	want(t, rep, "suite", gPass)
-	want(t, rep, "kex", gWarn)
-	want(t, rep, "cert", gPass)
+	// A CNSA 1.0 TLS 1.2 server passes CNSA 1.0 completely...
+	wantAll(t, v1, gPass, gPass, gPass, gPass, gPass)
+	if got := v1.short(); got != "PASS" {
+		t.Errorf("v1 short = %q", got)
+	}
+	// ...and fails CNSA 2.0 (TLS 1.3 and ML-KEM-1024 required).
+	wantAll(t, v2, gFail, gFail, gFail, gPass, gWarn)
 }
 
 func TestCNSATLS12AES128Fails(t *testing.T) {
-	p := newPKICurve(t, elliptic.P384(), time.Now().Add(24*time.Hour))
-	rep := cnsaScan(t, &tls.Config{
+	p := p384PKI(t)
+	v1, v2 := cnsaScan(t, &tls.Config{
 		Certificates: []tls.Certificate{p.leaf},
 		MaxVersion:   tls.VersionTLS12,
 		CipherSuites: []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256},
 	}, p)
-	want(t, rep, "suite", gFail)
+	want(t, v1, "suite", gFail)
+	want(t, v2, "suite", gFail)
 }
 
 // Go 1.27 servers cannot speak TLS 1.0/1.1, so use openssl s_server for this.
@@ -152,12 +173,13 @@ func TestCNSALegacyTLSAccepted(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	s := &scanner{timeout: 5 * time.Second, roots: p.pool, cnsa: true}
+	s := &scanner{timeout: 5 * time.Second, roots: p.pool, cnsa1: true, cnsa2: true}
 	r := s.scan(context.Background(), target{"localhost", port})
 	if r.err != nil {
 		t.Fatalf("scan: %v", r.err)
 	}
-	want(t, r.cnsa, "ver", gFail)
+	want(t, r.cnsa1, "ver", gFail)
+	want(t, r.cnsa2, "ver", gFail)
 }
 
 func TestSuiteProbeAlert(t *testing.T) {
@@ -198,20 +220,44 @@ func TestGradeKey(t *testing.T) {
 	p521, _ := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
 	edPub, _, _ := ed25519.GenerateKey(rand.Reader)
 	for _, tc := range []struct {
-		name string
-		key  any
-		want grade
+		name   string
+		key    any
+		v1, v2 grade
 	}{
-		{"rsa1024", &rsa1024.PublicKey, gFail},
-		{"rsa2048", &rsa2048.PublicKey, gWarn},
-		{"rsa3072", &rsa3072.PublicKey, gPass},
-		{"p256", &p256.PublicKey, gFail},
-		{"p384", &p384.PublicKey, gPass},
-		{"p521", &p521.PublicKey, gPass},
-		{"ed25519", edPub, gFail},
+		{"rsa1024", &rsa1024.PublicKey, gFail, gFail},
+		{"rsa2048", &rsa2048.PublicKey, gWarn, gFail},
+		{"rsa3072", &rsa3072.PublicKey, gPass, gWarn},
+		{"p256", &p256.PublicKey, gFail, gFail},
+		{"p384", &p384.PublicKey, gPass, gWarn},
+		{"p521", &p521.PublicKey, gWarn, gWarn},
+		{"ed25519", edPub, gFail, gFail},
 	} {
-		if g, note := gradeKey(tc.key); g != tc.want {
-			t.Errorf("%s: %s (%s), want %s", tc.name, g, note, tc.want)
+		if g, note := gradeKey(tc.key, cnsa1); g != tc.v1 {
+			t.Errorf("v1 %s: %s (%s), want %s", tc.name, g, note, tc.v1)
+		}
+		if g, note := gradeKey(tc.key, cnsa2); g != tc.v2 {
+			t.Errorf("v2 %s: %s (%s), want %s", tc.name, g, note, tc.v2)
+		}
+	}
+}
+
+func TestGradeSig(t *testing.T) {
+	for _, tc := range []struct {
+		alg    x509.SignatureAlgorithm
+		v1, v2 grade
+	}{
+		{x509.ECDSAWithSHA384, gPass, gPass},
+		{x509.SHA384WithRSA, gPass, gPass},
+		{x509.ECDSAWithSHA512, gWarn, gPass},
+		{x509.MLDSA87, gWarn, gPass},
+		{x509.ECDSAWithSHA256, gFail, gFail},
+		{x509.SHA1WithRSA, gFail, gFail},
+	} {
+		if g, n := gradeSig(tc.alg, cnsa1); g != tc.v1 {
+			t.Errorf("v1 %v: %s (%s), want %s", tc.alg, g, n, tc.v1)
+		}
+		if g, n := gradeSig(tc.alg, cnsa2); g != tc.v2 {
+			t.Errorf("v2 %v: %s (%s), want %s", tc.alg, g, n, tc.v2)
 		}
 	}
 }

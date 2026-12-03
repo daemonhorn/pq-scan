@@ -1,14 +1,21 @@
 package main
 
-// --cnsa grades each host against the externally observable criteria in
-// NSA "Immediate Actions to Push Toward Post-Quantum" (PP-26-4956, Dec 2026):
+// --cnsa-v1 / --cnsa-v2 grade each host against the externally observable
+// criteria in NSA "Immediate Actions to Push Toward Post-Quantum" (PP-26-4956,
+// Dec 2026), using the algorithm table for the chosen suite:
 //
-//	ver    §2   TLS 1.3 (TLS 1.2 only with CNSA 1.0 algorithms); no TLS 1.0/1.1
-//	kex    §2   ML-KEM-1024 key exchange (CNSA 2.0), else P-384/P-521 (CNSA 1.0)
-//	groups §2/§5 weaker groups (X25519, P-256, ML-KEM-768 hybrids) removed
-//	suite  App. AES-256 / SHA-384 cipher suite
-//	cert   §3/§4 leaf and chain: RSA >= 3072 (2048 legacy) or P-384/P-521,
-//	             SHA-384/512 signatures, ML-DSA-87; no DSA/EdDSA
+//	CNSA 1.0 (Table II): AES-256, ECDH/ECDSA P-384, SHA-384, RSA/DH >= 3072.
+//	                     TLS 1.2 is acceptable; no PQC required.
+//	CNSA 2.0 (Table I):  AES-256, ML-KEM-1024, ML-DSA-87, SHA-384/512.
+//	                     TLS 1.3 only; classical key exchange/certs never pass.
+//
+// Checks:
+//
+//	ver    §2   protocol version; TLS 1.0/1.1 must be rejected
+//	kex    §2   key exchange group
+//	groups §2/§5 weaker groups removed / no non-approved defaults left on
+//	suite  App. AES-256-GCM-SHA384
+//	cert   §3/§4 key type/size and signature hash across the chain
 //
 // Everything else in the advisory (inventory, IPsec/SSH, code signing, vendor
 // engagement, mitigation plans, live traffic detection) is organizational or
@@ -45,7 +52,20 @@ type check struct {
 	note string
 }
 
-type cnsaReport struct{ checks []check }
+// profile selects which CNSA suite a report grades against.
+type profile int
+
+const (
+	cnsa1 profile = 1
+	cnsa2 profile = 2
+)
+
+func (p profile) String() string { return fmt.Sprintf("CNSA %d.0", int(p)) }
+
+type cnsaReport struct {
+	profile profile
+	checks  []check
+}
 
 func (c *cnsaReport) add(name string, g grade, format string, a ...any) {
 	c.checks = append(c.checks, check{name, g, fmt.Sprintf(format, a...)})
@@ -86,8 +106,8 @@ func inconclusive(err error) bool {
 		(errors.As(err, &oe) && oe.Op == "dial")
 }
 
-func (s *scanner) gradeCNSA(ctx context.Context, t target, r *result) *cnsaReport {
-	rep := &cnsaReport{}
+func (s *scanner) gradeCNSA(ctx context.Context, t target, r *result, p profile) *cnsaReport {
+	rep := &cnsaReport{profile: p}
 	s.cnsaVersion(ctx, t, r, rep)
 	s.cnsaKex(ctx, t, r, rep)
 	s.cnsaGroups(ctx, t, rep)
@@ -105,41 +125,65 @@ func (s *scanner) cnsaVersion(ctx context.Context, t target, r *result, rep *cns
 		rep.add("ver", gWarn, "TLS 1.0/1.1 probe inconclusive: %s", shortErr(legacy.err))
 	case r.version == tls.VersionTLS13:
 		rep.add("ver", gPass, "TLS1.3 negotiated; TLS 1.0/1.1 rejected")
+	case r.version == tls.VersionTLS12 && rep.profile == cnsa1:
+		rep.add("ver", gPass, "TLS1.2 negotiated (acceptable under CNSA 1.0); TLS 1.0/1.1 rejected")
 	case r.version == tls.VersionTLS12:
-		rep.add("ver", gWarn, "TLS1.2 negotiated; acceptable only with CNSA 1.0 algorithms, TLS 1.3 preferred")
+		rep.add("ver", gFail, "TLS1.2 negotiated; CNSA 2.0 requires TLS 1.3")
 	default:
 		rep.add("ver", gFail, "%s negotiated", versionName(r.version))
 	}
 }
 
 func (s *scanner) cnsaKex(ctx context.Context, t target, r *result, rep *cnsaReport) {
-	if p := s.handshake(ctx, t, hello{groups: cnsa2Groups}); p.ok() {
+	if rep.profile == cnsa1 {
+		// Table II: ECDH with P-384. PQC is not required by CNSA 1.0.
+		p := s.handshake(ctx, t, hello{groups: []tls.CurveID{tls.CurveP384}})
+		switch {
+		case p.ok():
+			rep.add("kex", gPass, "ECDH P-384 accepted")
+		case inconclusive(p.err):
+			rep.add("kex", gWarn, "P-384 probe inconclusive: %s", shortErr(p.err))
+		default:
+			if q := s.handshake(ctx, t, hello{groups: []tls.CurveID{tls.CurveP521}}); q.ok() {
+				rep.add("kex", gWarn, "P-384 not accepted; P-521 is outside Table II")
+			} else {
+				rep.add("kex", gFail, "ECDH P-384 not accepted")
+			}
+		}
+		return
+	}
+
+	// CNSA 2.0: ML-KEM-1024 (pure or hybrid).
+	p := s.handshake(ctx, t, hello{groups: cnsa2Groups})
+	switch {
+	case p.ok():
 		rep.add("kex", gPass, "ML-KEM-1024 key exchange accepted (%s)", groupName(p.state.CurveID))
-		return
-	} else if inconclusive(p.err) {
+	case inconclusive(p.err):
 		rep.add("kex", gWarn, "ML-KEM-1024 probe inconclusive: %s", shortErr(p.err))
-		return
-	}
-	if p := s.handshake(ctx, t, hello{groups: cnsa1Groups}); p.ok() {
-		rep.add("kex", gWarn, "no ML-KEM-1024; classical %s only (CNSA 1.0 interim)", groupName(p.state.CurveID))
-		return
-	}
-	if r.pq {
+	case r.pq:
 		rep.add("kex", gFail, "PQ via %s only (ML-KEM-768); CNSA 2.0 requires ML-KEM-1024", groupName(r.pqGroup))
-		return
+	default:
+		if q := s.handshake(ctx, t, hello{groups: cnsa1Groups}); q.ok() {
+			rep.add("kex", gFail, "classical %s only; CNSA 2.0 requires ML-KEM-1024", groupName(q.state.CurveID))
+		} else {
+			rep.add("kex", gFail, "no ML-KEM-1024 or approved classical group accepted")
+		}
 	}
-	rep.add("kex", gFail, "neither ML-KEM-1024 nor P-384/P-521 accepted")
 }
 
 func (s *scanner) cnsaGroups(ctx context.Context, t target, rep *cnsaReport) {
-	p := s.handshake(ctx, t, hello{groups: nonApprovedGroups})
+	weak, okNote := weakGroupsV1, "X25519 and P-256 rejected (FFDHE not probed)"
+	if rep.profile == cnsa2 {
+		weak, okNote = weakGroupsV2, "only ML-KEM-1024 groups accepted (FFDHE not probed)"
+	}
+	p := s.handshake(ctx, t, hello{groups: weak})
 	switch {
 	case p.ok():
 		rep.add("groups", gFail, "accepts non-approved group %s; remove it", groupName(p.state.CurveID))
 	case inconclusive(p.err):
 		rep.add("groups", gWarn, "weak-group probe inconclusive: %s", shortErr(p.err))
 	default:
-		rep.add("groups", gPass, "X25519, P-256 and ML-KEM-768 hybrids rejected (FFDHE not probed)")
+		rep.add("groups", gPass, "%s", okNote)
 	}
 }
 
@@ -195,45 +239,72 @@ func (s *scanner) cnsaSuite(ctx context.Context, t target, r *result, rep *cnsaR
 	rep.add("suite", gPass, "only %s accepted", tls.CipherSuiteName(p.state.CipherSuite))
 }
 
-// gradeKey applies the Appendix key requirements to one certificate's key.
-func gradeKey(pub any) (grade, string) {
+// gradeKey applies the profile's key requirements to one certificate's key.
+func gradeKey(pub any, p profile) (grade, string) {
+	// classical returns g for CNSA 1.0 and, because CNSA 2.0 requires ML-DSA-87
+	// for all certificates, at best a warning under CNSA 2.0.
+	classical := func(g grade, note string) (grade, string) {
+		if p == cnsa2 && g == gPass {
+			return gWarn, note + " (classical; CNSA 2.0 requires ML-DSA-87)"
+		}
+		return g, note
+	}
 	switch k := pub.(type) {
 	case *rsa.PublicKey:
 		switch bits := k.N.BitLen(); {
 		case bits >= 3072:
-			return gPass, fmt.Sprintf("RSA-%d", bits)
-		case bits >= 2048:
+			return classical(gPass, fmt.Sprintf("RSA-%d", bits))
+		case bits >= 2048 && p == cnsa1:
 			return gWarn, fmt.Sprintf("RSA-%d (2048 is legacy-support only; need 3072)", bits)
 		default:
 			return gFail, fmt.Sprintf("RSA-%d too small", bits)
 		}
 	case *ecdsa.PublicKey:
-		name := k.Curve.Params().Name
-		if name == "P-384" || name == "P-521" {
-			return gPass, "ECDSA " + name
+		switch name := k.Curve.Params().Name; {
+		case name == "P-384":
+			return classical(gPass, "ECDSA P-384")
+		case name == "P-521" && p == cnsa1:
+			return gWarn, "ECDSA P-521 (CNSA 1.0 Table II specifies P-384)"
+		case name == "P-521":
+			return classical(gPass, "ECDSA P-521")
+		default:
+			return gFail, "ECDSA " + name + " (only P-384 approved)"
 		}
-		return gFail, "ECDSA " + name + " (only P-384/P-521 approved)"
 	case ed25519.PublicKey:
 		return gFail, "Ed25519 (EdDSA not approved)"
 	case *dsa.PublicKey:
 		return gFail, "DSA (not approved)"
 	case *mldsa.PublicKey:
-		if k.Parameters() == mldsa.MLDSA87() {
+		switch {
+		case k.Parameters() != mldsa.MLDSA87():
+			return gFail, "ML-DSA " + k.Parameters().String() + " (only ML-DSA-87 approved)"
+		case p == cnsa1:
+			return gWarn, "ML-DSA-87 (post-quantum; outside CNSA 1.0)"
+		default:
 			return gPass, "ML-DSA-87"
 		}
-		return gFail, "ML-DSA " + k.Parameters().String() + " (only ML-DSA-87 approved)"
 	}
 	return gFail, fmt.Sprintf("unrecognized key type %T", pub)
 }
 
-// gradeSig applies the hash requirement (SHA-384 or SHA-512) to a signature.
-func gradeSig(alg x509.SignatureAlgorithm) (grade, string) {
+// gradeSig applies the hash requirement: SHA-384 for CNSA 1.0 (Table II);
+// SHA-384 or SHA-512 for CNSA 2.0 (Table I).
+func gradeSig(alg x509.SignatureAlgorithm, p profile) (grade, string) {
 	switch alg {
-	case x509.SHA384WithRSA, x509.SHA512WithRSA, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS,
-		x509.ECDSAWithSHA384, x509.ECDSAWithSHA512, x509.MLDSA87:
+	case x509.SHA384WithRSA, x509.SHA384WithRSAPSS, x509.ECDSAWithSHA384:
+		return gPass, alg.String()
+	case x509.SHA512WithRSA, x509.SHA512WithRSAPSS, x509.ECDSAWithSHA512:
+		if p == cnsa1 {
+			return gWarn, alg.String() + " (CNSA 1.0 specifies SHA-384)"
+		}
+		return gPass, alg.String()
+	case x509.MLDSA87:
+		if p == cnsa1 {
+			return gWarn, "ML-DSA-87 (post-quantum; outside CNSA 1.0)"
+		}
 		return gPass, alg.String()
 	}
-	return gFail, alg.String() + " (need SHA-384/512 or ML-DSA-87)"
+	return gFail, alg.String() + " (need SHA-384" + map[profile]string{cnsa1: ")", cnsa2: "/512 or ML-DSA-87)"}[p]
 }
 
 // cnsaCert grades the verified chain (or the presented chain when it does not
@@ -248,7 +319,7 @@ func cnsaCert(r *result, rep *cnsaReport) {
 		return
 	}
 	worst, note := gPass, ""
-	var desc []string
+	leafDesc := ""
 	for i, c := range chain {
 		role := "intermediate"
 		switch {
@@ -257,23 +328,22 @@ func cnsaCert(r *result, rep *cnsaReport) {
 		case i == len(chain)-1:
 			role = "root"
 		}
-		kg, kn := gradeKey(c.PublicKey)
+		kg, kn := gradeKey(c.PublicKey, rep.profile)
 		if i == 0 {
-			desc = append(desc, kn)
+			leafDesc = kn
 		}
 		if kg > worst {
 			worst, note = kg, role+" key: "+kn
 		}
-		selfSigned := i == len(chain)-1 && c.CheckSignatureFrom(c) == nil
-		if selfSigned {
-			continue
+		if i == len(chain)-1 && c.CheckSignatureFrom(c) == nil {
+			continue // self-signed root
 		}
-		if sg, sn := gradeSig(c.SignatureAlgorithm); sg > worst {
+		if sg, sn := gradeSig(c.SignatureAlgorithm, rep.profile); sg > worst {
 			worst, note = sg, role+" signature: "+sn
 		}
 	}
 	if worst == gPass {
-		rep.add("cert", gPass, "chain of %d: leaf %s, SHA-384/512 signatures", len(chain), desc[0])
+		rep.add("cert", gPass, "chain of %d: leaf %s, approved signatures", len(chain), leafDesc)
 		return
 	}
 	rep.add("cert", worst, "%s", note)

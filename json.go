@@ -16,7 +16,8 @@ type jsonResult struct {
 	ALPN        string    `json:"alpn,omitempty"`
 	PQ          *jsonPQ   `json:"pq,omitempty"`
 	Cert        *jsonCert `json:"cert,omitempty"`
-	CNSA        *jsonCNSA `json:"cnsa,omitempty"`
+	CNSA1       *jsonCNSA `json:"cnsa_v1,omitempty"`
+	CNSA2       *jsonCNSA `json:"cnsa_v2,omitempty"`
 }
 
 type jsonPQ struct {
@@ -65,13 +66,7 @@ func (r result) toJSON() jsonResult {
 	if len(r.certChain) > 0 {
 		j.Cert = certJSON(r.certChain[0], r)
 	}
-	if r.cnsa != nil {
-		c := &jsonCNSA{Overall: r.cnsa.overall().String(), Checks: []jsonCheck{}}
-		for _, k := range r.cnsa.checks {
-			c.Checks = append(c.Checks, jsonCheck{k.name, k.g.String(), k.note})
-		}
-		j.CNSA = c
-	}
+	j.CNSA1, j.CNSA2 = cnsaJSON(r.cnsa1), cnsaJSON(r.cnsa2)
 	return j
 }
 
@@ -90,6 +85,17 @@ func certJSON(leaf *x509.Certificate, r result) *jsonCert {
 	}
 	if r.certErr != nil {
 		c.Error = shortErr(r.certErr)
+	}
+	return c
+}
+
+func cnsaJSON(rep *cnsaReport) *jsonCNSA {
+	if rep == nil {
+		return nil
+	}
+	c := &jsonCNSA{Overall: rep.overall().String(), Checks: []jsonCheck{}}
+	for _, k := range rep.checks {
+		c.Checks = append(c.Checks, jsonCheck{k.name, k.g.String(), k.note})
 	}
 	return c
 }

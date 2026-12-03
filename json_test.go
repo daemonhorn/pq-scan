@@ -14,7 +14,7 @@ import (
 func TestJSONRecord(t *testing.T) {
 	p := newPKICurve(t, elliptic.P384(), time.Now().Add(24*time.Hour))
 	tgt := serve(t, &tls.Config{Certificates: []tls.Certificate{p.leaf}, CurvePreferences: []tls.CurveID{tls.SecP384r1MLKEM1024}})
-	s := &scanner{timeout: 5 * time.Second, roots: p.pool, cnsa: true}
+	s := &scanner{timeout: 5 * time.Second, roots: p.pool, cnsa2: true}
 	r := s.scan(context.Background(), tgt)
 
 	b, err := json.Marshal(r.toJSON())
@@ -37,8 +37,11 @@ func TestJSONRecord(t *testing.T) {
 	if got.Cert == nil || !got.Cert.Valid || got.Cert.KeyAlgorithm != "ECDSA" {
 		t.Errorf("cert wrong: %+v", got.Cert)
 	}
-	if got.CNSA == nil || got.CNSA.Overall != "WARN" || len(got.CNSA.Checks) != 5 {
-		t.Errorf("cnsa wrong: %+v", got.CNSA)
+	if got.CNSA2 == nil || got.CNSA2.Overall != "WARN" || len(got.CNSA2.Checks) != 5 {
+		t.Errorf("cnsa_v2 wrong: %+v", got.CNSA2)
+	}
+	if got.CNSA1 != nil {
+		t.Errorf("cnsa_v1 should be absent when only v2 requested: %+v", got.CNSA1)
 	}
 }
 
@@ -50,7 +53,7 @@ func TestJSONErrorAndNoCNSA(t *testing.T) {
 	b, _ := json.Marshal(s.scan(context.Background(), target{"127.0.0.1", port}).toJSON())
 	var m map[string]any
 	json.Unmarshal(b, &m)
-	if m["error"] == nil || m["pq"] != nil || m["cert"] != nil || m["cnsa"] != nil {
+	if m["error"] == nil || m["pq"] != nil || m["cert"] != nil || m["cnsa_v1"] != nil || m["cnsa_v2"] != nil {
 		t.Errorf("error record should hold only host/port/error: %s", b)
 	}
 }
