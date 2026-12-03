@@ -175,33 +175,63 @@ func queryHTTPS(ctx context.Context, server, name string, timeout time.Duration)
 	if err != nil {
 		return nil, err
 	}
-	var m dnsmessage.Message
-	if err := m.Unpack(resp); err != nil {
+	hdr, recs, err := parseHTTPSAnswers(resp)
+	if err != nil {
 		return nil, err
 	}
-	if m.Header.Truncated {
+	if hdr.Truncated {
 		if resp, err = exchange(ctx, "tcp", server, wire); err != nil {
 			return nil, err
 		}
-		if err := m.Unpack(resp); err != nil {
+		if hdr, recs, err = parseHTTPSAnswers(resp); err != nil {
 			return nil, err
 		}
 	}
-	if m.Header.ID != msg.Header.ID {
+	if hdr.ID != msg.Header.ID {
 		return nil, errors.New("DNS response ID mismatch")
 	}
-	switch m.Header.RCode {
+	switch hdr.RCode {
 	case dnsmessage.RCodeSuccess, dnsmessage.RCodeNameError:
 	default:
-		return nil, fmt.Errorf("DNS %v", m.Header.RCode)
+		return nil, fmt.Errorf("DNS %v", hdr.RCode)
+	}
+	return recs, nil
+}
+
+// parseHTTPSAnswers reads the header and the HTTPS records in the Answer
+// section only. Authority and Additional are never decoded: servers put names
+// there (e.g. SOA contact addresses with escaped dots) that dnsmessage rejects,
+// which would otherwise turn a plain "no HTTPS record" answer into an error.
+func parseHTTPSAnswers(msg []byte) (dnsmessage.Header, []dnsmessage.HTTPSResource, error) {
+	var p dnsmessage.Parser
+	hdr, err := p.Start(msg)
+	if err != nil {
+		return hdr, nil, err
+	}
+	if err := p.SkipAllQuestions(); err != nil {
+		return hdr, nil, err
 	}
 	var out []dnsmessage.HTTPSResource
-	for _, a := range m.Answers {
-		if r, ok := a.Body.(*dnsmessage.HTTPSResource); ok {
-			out = append(out, *r)
+	for {
+		h, err := p.AnswerHeader()
+		if errors.Is(err, dnsmessage.ErrSectionDone) {
+			return hdr, out, nil
 		}
+		if err != nil {
+			return hdr, nil, err
+		}
+		if h.Type != dnsmessage.TypeHTTPS {
+			if err := p.SkipAnswer(); err != nil {
+				return hdr, nil, err
+			}
+			continue
+		}
+		r, err := p.HTTPSResource()
+		if err != nil {
+			return hdr, nil, err
+		}
+		out = append(out, r)
 	}
-	return out, nil
 }
 
 // exchange sends one DNS message and reads one reply over udp or tcp.

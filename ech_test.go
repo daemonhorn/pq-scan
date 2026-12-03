@@ -165,3 +165,60 @@ func TestECHInResultAndJSON(t *testing.T) {
 		t.Errorf("json ech wrong: %+v", j.ECH)
 	}
 }
+
+// A "no HTTPS record" answer whose SOA contact name has an escaped dot (a
+// label containing 0x2e) is rejected by dnsmessage.Unpack; it must still be
+// read as "no ECH", not "unknown".
+func TestECHNODATAWithUnparseableSOA(t *testing.T) {
+	soaName := []byte{3, 'a', '.', 'b', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 0} // label "a.b" contains a dot
+	rdata := append([]byte{2, 'n', 's', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 0}, soaName...)
+	rdata = append(rdata, make([]byte, 20)...) // serial, refresh, retry, expire, minimum
+
+	respond := func(q []byte) []byte {
+		out := append([]byte(nil), q[:2]...)                  // ID
+		out = append(out, 0x81, 0x80, 0, 1, 0, 0, 0, 1, 0, 0) // response, 1 question, 0 answers, 1 authority
+		out = append(out, q[12:]...)                          // question section
+		out = append(out, 0xc0, 0x0c, 0, 6, 0, 1, 0, 0, 0, 60, byte(len(rdata)>>8), byte(len(rdata)))
+		return append(out, rdata...)
+	}
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pc.Close() })
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, from, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			pc.WriteTo(respond(buf[:n]), from)
+		}
+	}()
+
+	// Guard: confirm the fixture really trips dnsmessage's full unpack.
+	var probe dnsmessage.Message
+	if probe.Unpack(respond(mustQuery(t, "localhost"))) == nil {
+		t.Skip("dnsmessage accepts this SOA; fixture no longer exercises the bug")
+	}
+
+	p := newPKI(t, time.Now().Add(time.Hour))
+	info := echScan(t, &tls.Config{Certificates: []tls.Certificate{p.leaf}}, pc.LocalAddr().String())
+	if info.status != echNone {
+		t.Fatalf("status = %v err=%v, want no", info.status, info.err)
+	}
+}
+
+func mustQuery(t *testing.T, name string) []byte {
+	t.Helper()
+	m := dnsmessage.Message{
+		Header:    dnsmessage.Header{ID: 1, RecursionDesired: true},
+		Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName(name + "."), Type: dnsmessage.TypeHTTPS, Class: dnsmessage.ClassINET}},
+	}
+	b, err := m.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
