@@ -25,7 +25,12 @@ type pki struct {
 
 func newPKI(t *testing.T, notAfter time.Time) pki {
 	t.Helper()
-	caKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	return newPKICurve(t, elliptic.P256(), notAfter)
+}
+
+func newPKICurve(t *testing.T, curve elliptic.Curve, notAfter time.Time) pki {
+	t.Helper()
+	caKey, _ := ecdsa.GenerateKey(curve, rand.Reader)
 	caTmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test ca"},
 		NotBefore: time.Now().Add(-48 * time.Hour), NotAfter: time.Now().Add(48 * time.Hour),
@@ -37,7 +42,7 @@ func newPKI(t *testing.T, notAfter time.Time) pki {
 	}
 	ca, _ := x509.ParseCertificate(caDER)
 
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, _ := ecdsa.GenerateKey(curve, rand.Reader)
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "localhost"},
 		DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},

@@ -1,0 +1,199 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"net"
+	"strings"
+	"time"
+)
+
+// target is one host:port to scan.
+type target struct {
+	host, port string
+}
+
+func (t target) addr() string { return net.JoinHostPort(t.host, t.port) }
+
+func (t target) String() string {
+	if strings.Contains(t.host, ":") { // IPv6 literal
+		return t.addr()
+	}
+	return t.host + ":" + t.port
+}
+
+// Key exchange groups used by the probes.
+var (
+	// allPQGroups is every post-quantum group Go can offer.
+	allPQGroups = []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024, tls.MLKEM1024}
+	// cnsa2Groups are the key exchanges that use ML-KEM-1024 (CNSA 2.0).
+	cnsa2Groups = []tls.CurveID{tls.SecP384r1MLKEM1024, tls.MLKEM1024}
+	// cnsa1Groups are the classical groups CNSA 1.0 allows.
+	cnsa1Groups = []tls.CurveID{tls.CurveP384, tls.CurveP521}
+	// nonApprovedGroups are groups the advisory says to remove.
+	nonApprovedGroups = []tls.CurveID{tls.X25519, tls.CurveP256, tls.X25519MLKEM768, tls.SecP256r1MLKEM768}
+)
+
+func isPQ(id tls.CurveID) bool {
+	for _, g := range allPQGroups {
+		if g == id {
+			return true
+		}
+	}
+	return false
+}
+
+func groupName(id tls.CurveID) string {
+	switch id {
+	case tls.X25519:
+		return "X25519"
+	case tls.CurveP256:
+		return "P-256"
+	case tls.CurveP384:
+		return "P-384"
+	case tls.CurveP521:
+		return "P-521"
+	case tls.X25519MLKEM768:
+		return "X25519MLKEM768"
+	case tls.SecP256r1MLKEM768:
+		return "SecP256r1MLKEM768"
+	case tls.SecP384r1MLKEM1024:
+		return "SecP384r1MLKEM1024"
+	case tls.MLKEM1024:
+		return "MLKEM1024"
+	case 0:
+		return "none"
+	}
+	return fmt.Sprintf("group-0x%04x", uint16(id))
+}
+
+// probe is the outcome of one handshake attempt.
+type probe struct {
+	state *tls.ConnectionState
+	err   error
+	took  time.Duration
+}
+
+func (p probe) ok() bool { return p.err == nil }
+
+// hello selects what a handshake probe offers. Zero values mean Go defaults.
+type hello struct {
+	groups       []tls.CurveID
+	minV, maxV   uint16
+	cipherSuites []uint16 // TLS 1.0-1.2 only; TLS 1.3 suites are not configurable in Go
+}
+
+// result is everything we learned about one target.
+type result struct {
+	t             target
+	err           error  // set if no handshake succeeded at all
+	version       uint16 // negotiated TLS version
+	cipher        string
+	alpn          string
+	pq            bool
+	pqGroup       tls.CurveID
+	pqProbe       probe // handshake offering only post-quantum groups
+	classic       *probe
+	certErr       error // nil = chain verified
+	certChain     []*x509.Certificate
+	verifiedChain []*x509.Certificate // set when certErr == nil
+	cnsa          *cnsaReport         // set with --cnsa
+}
+
+type scanner struct {
+	timeout time.Duration
+	roots   *x509.CertPool // nil = OS trust store
+	cnsa    bool
+}
+
+// handshake dials t and completes a TLS handshake offering h. Verification is
+// deferred to verify() so a bad certificate does not hide the version / group.
+func (s *scanner) handshake(ctx context.Context, t target, h hello) probe {
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+
+	cfg := &tls.Config{
+		InsecureSkipVerify: true, // chain is verified separately, see verify()
+		MinVersion:         tls.VersionTLS10,
+		CurvePreferences:   h.groups,
+		CipherSuites:       h.cipherSuites,
+		NextProtos:         []string{"h2", "http/1.1"},
+	}
+	if h.minV != 0 {
+		cfg.MinVersion = h.minV
+	}
+	if h.maxV != 0 {
+		cfg.MaxVersion = h.maxV
+	}
+	if net.ParseIP(t.host) == nil {
+		cfg.ServerName = t.host
+	}
+	d := &tls.Dialer{NetDialer: &net.Dialer{}, Config: cfg}
+	conn, err := d.DialContext(ctx, "tcp", t.addr())
+	if err != nil {
+		return probe{err: err, took: time.Since(start)}
+	}
+	defer conn.Close()
+	st := conn.(*tls.Conn).ConnectionState()
+	return probe{state: &st, took: time.Since(start)}
+}
+
+func (s *scanner) scan(ctx context.Context, t target) result {
+	r := result{t: t}
+
+	// Probe 1: offer ONLY post-quantum groups. A successful handshake means
+	// the server selected one of them; ConnectionState.CurveID says which.
+	r.pqProbe = s.handshake(ctx, t, hello{groups: allPQGroups})
+	final := r.pqProbe
+	if final.ok() {
+		r.pq = true
+		r.pqGroup = final.state.CurveID
+	} else {
+		// Probe 2: default groups, to learn the version.
+		c := s.handshake(ctx, t, hello{})
+		r.classic = &c
+		final = c
+	}
+	if !final.ok() {
+		r.err = final.err
+		return r
+	}
+
+	st := final.state
+	r.version = st.Version
+	r.cipher = tls.CipherSuiteName(st.CipherSuite)
+	r.alpn = st.NegotiatedProtocol
+	r.certChain = st.PeerCertificates
+	r.certErr, r.verifiedChain = s.verify(t, st.PeerCertificates)
+
+	if s.cnsa {
+		r.cnsa = s.gradeCNSA(ctx, t, &r)
+	}
+	return r
+}
+
+// verify checks the presented chain against the configured roots (OS store by
+// default) and that the leaf matches the host name. On success it returns the
+// verified chain, leaf first.
+func (s *scanner) verify(t target, chain []*x509.Certificate) (error, []*x509.Certificate) {
+	if len(chain) == 0 {
+		return errors.New("no certificate presented"), nil
+	}
+	inter := x509.NewCertPool()
+	for _, c := range chain[1:] {
+		inter.AddCert(c)
+	}
+	chains, err := chain[0].Verify(x509.VerifyOptions{
+		DNSName:       t.host,
+		Roots:         s.roots,
+		Intermediates: inter,
+	})
+	if err != nil {
+		return err, nil
+	}
+	return nil, chains[0]
+}
