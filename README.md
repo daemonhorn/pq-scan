@@ -82,7 +82,7 @@ minimal ClientHello (`rawprobe.go`) and reads the suite from the plaintext Serve
 
 ## Notes
 
-- "PQ" means a post-quantum key exchange group. The `CERT` check does not require PQ certificates; `--cnsa` recognizes ML-DSA-87 certificates if a server presents one.
+- "PQ" means a post-quantum key exchange group. The `CERT` check does not require PQ certificates; `--cnsa-v1` and `--cnsa-v2` recognize ML-DSA-87 certificates if a server presents one.
 - A server reporting `PQ=no` may still support PQ under another SNI/port or only the pre-standard Kyber draft group.
 - `scan-hosts` is a snapshot of the [Tranco](https://tranco-list.eu) top 1000 (2026-12-02). Tranco ranks domains by traffic, so it includes infrastructure/CDN domains with no HTTPS site; those show as `ERROR`.
 - **Toolchain:** `go.mod` pins `go 1.27.4`, the release that adds the ML-KEM-1024 groups, the `CurveID` result and ML-DSA certificate parsing in `crypto/tls`/`crypto/x509`. With the default `GOTOOLCHAIN=auto`, a system Go that is 1.27.4 or newer is used as is; an older one downloads (checksum-verified) the pinned toolchain. With `GOTOOLCHAIN=local` and an older Go the build fails. Go's `crypto/tls` depends on dozens of std-internal packages, so it is not vendored into the repo.
