@@ -1,0 +1,95 @@
+package main
+
+import (
+	"crypto/x509"
+	"time"
+)
+
+// jsonResult is the --json record: one per host, always fully detailed
+// (independent of --verbose). Fields that do not apply are omitted.
+type jsonResult struct {
+	Host        string    `json:"host"`
+	Port        string    `json:"port"`
+	Error       string    `json:"error,omitempty"`
+	TLSVersion  string    `json:"tls_version,omitempty"`
+	CipherSuite string    `json:"cipher_suite,omitempty"`
+	ALPN        string    `json:"alpn,omitempty"`
+	PQ          *jsonPQ   `json:"pq,omitempty"`
+	Cert        *jsonCert `json:"cert,omitempty"`
+	CNSA        *jsonCNSA `json:"cnsa,omitempty"`
+}
+
+type jsonPQ struct {
+	Supported bool   `json:"supported"`
+	Group     string `json:"group,omitempty"` // group the server selected
+}
+
+type jsonCert struct {
+	Valid        bool      `json:"valid"`
+	Error        string    `json:"error,omitempty"`
+	Subject      string    `json:"subject"`
+	Issuer       string    `json:"issuer"`
+	NotBefore    time.Time `json:"not_before"`
+	NotAfter     time.Time `json:"not_after"`
+	KeyAlgorithm string    `json:"key_algorithm"`
+	SignatureAlg string    `json:"signature_algorithm"`
+	SANCount     int       `json:"san_count"`
+	ChainSent    int       `json:"chain_sent"`
+	ChainLength  int       `json:"verified_chain_length,omitempty"`
+}
+
+type jsonCNSA struct {
+	Overall string      `json:"overall"` // PASS, WARN or FAIL
+	Checks  []jsonCheck `json:"checks"`
+}
+
+type jsonCheck struct {
+	Name  string `json:"name"`
+	Grade string `json:"grade"`
+	Note  string `json:"note"`
+}
+
+func (r result) toJSON() jsonResult {
+	j := jsonResult{Host: r.t.host, Port: r.t.port}
+	if r.err != nil {
+		j.Error = shortErr(r.err)
+		return j
+	}
+	j.TLSVersion = versionName(r.version)
+	j.CipherSuite = r.cipher
+	j.ALPN = r.alpn
+	j.PQ = &jsonPQ{Supported: r.pq}
+	if r.pq {
+		j.PQ.Group = groupName(r.pqGroup)
+	}
+	if len(r.certChain) > 0 {
+		j.Cert = certJSON(r.certChain[0], r)
+	}
+	if r.cnsa != nil {
+		c := &jsonCNSA{Overall: r.cnsa.overall().String(), Checks: []jsonCheck{}}
+		for _, k := range r.cnsa.checks {
+			c.Checks = append(c.Checks, jsonCheck{k.name, k.g.String(), k.note})
+		}
+		j.CNSA = c
+	}
+	return j
+}
+
+func certJSON(leaf *x509.Certificate, r result) *jsonCert {
+	c := &jsonCert{
+		Valid:        r.certErr == nil,
+		Subject:      leaf.Subject.String(),
+		Issuer:       leaf.Issuer.String(),
+		NotBefore:    leaf.NotBefore.UTC(),
+		NotAfter:     leaf.NotAfter.UTC(),
+		KeyAlgorithm: leaf.PublicKeyAlgorithm.String(),
+		SignatureAlg: leaf.SignatureAlgorithm.String(),
+		SANCount:     len(leaf.DNSNames) + len(leaf.IPAddresses),
+		ChainSent:    len(r.certChain),
+		ChainLength:  len(r.verifiedChain),
+	}
+	if r.certErr != nil {
+		c.Error = shortErr(r.certErr)
+	}
+	return c
+}

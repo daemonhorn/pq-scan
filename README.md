@@ -29,9 +29,18 @@ go build -o tlsscan .
 | `-c` | 50 | concurrent scans |
 | `-t` | 10s | timeout per handshake |
 | `--verbose` | off | cipher suite, ALPN, probe results, cert details |
+| `--json` | off | one JSON object per host (JSON Lines), always fully detailed; `--verbose` is ignored |
 | `--cnsa` | off | grade each host against the NSA CNSA 1.0/2.0 criteria (see below) |
 
 Output is in input order.
+
+### JSON output
+
+`./tlsscan --json --cnsa | jq -c 'select(.cnsa.overall=="FAIL") | .host'`
+
+Fields: `host`, `port`, `error` (only when no handshake succeeded), `tls_version`, `cipher_suite`, `alpn`,
+`pq{supported,group}`, `cert{valid,error,subject,issuer,not_before,not_after,key_algorithm,signature_algorithm,san_count,chain_sent,verified_chain_length}`
+and, with `--cnsa`, `cnsa{overall,checks[{name,grade,note}]}`. Inapplicable fields are omitted.
 
 ## How it works
 

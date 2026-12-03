@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -169,10 +170,11 @@ func main() {
 		conc      = flag.Int("c", 50, "number of concurrent scans")
 		timeout   = flag.Duration("t", 10*time.Second, "timeout per handshake")
 		verbose   = flag.Bool("verbose", false, "print detailed multi-line output per host")
+		jsonOut   = flag.Bool("json", false, "emit one JSON object per host (JSON Lines), always fully detailed")
 		cnsa      = flag.Bool("cnsa", false, "grade each host against NSA CNSA 1.0/2.0 criteria (PP-26-4956); adds ~7 probes per host")
 	)
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: %s [--verbose] [--cnsa] [-f scan-hosts] [-CAfile ca.pem] [-c N] [-t 10s]\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "usage: %s [--verbose] [--json] [--cnsa] [-f scan-hosts] [-CAfile ca.pem] [-c N] [-t 10s]\n", os.Args[0])
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -223,9 +225,15 @@ func main() {
 		close(jobs)
 	}()
 
+	enc := json.NewEncoder(os.Stdout) // one compact object per line
 	for _, ch := range slots {
 		r := <-ch
-		if *verbose {
+		if *jsonOut {
+			if err := enc.Encode(r.toJSON()); err != nil {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				os.Exit(1)
+			}
+		} else if *verbose {
 			fmt.Print(r.verbose())
 		} else {
 			fmt.Println(r.summary())
