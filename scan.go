@@ -104,13 +104,17 @@ type result struct {
 	certChain     []*x509.Certificate
 	verifiedChain []*x509.Certificate // set when certErr == nil
 	cnsa1, cnsa2  *cnsaReport         // set with --cnsa-v1 / --cnsa-v2
+	ech           *echInfo            // set with --ech
 }
 
 type scanner struct {
 	timeout time.Duration
 	roots   *x509.CertPool // nil = OS trust store
-	cnsa1   bool           // grade against CNSA 1.0
-	cnsa2   bool           // grade against CNSA 2.0
+	ech     bool           // report Encrypted Client Hello status
+	// dnsServers are host:port resolvers for the ECH lookup; nil = /etc/resolv.conf.
+	dnsServers []string
+	cnsa1      bool // grade against CNSA 1.0
+	cnsa2      bool // grade against CNSA 2.0
 }
 
 // handshake dials t and completes a TLS handshake offering h. Verification is
@@ -174,6 +178,9 @@ func (s *scanner) scan(ctx context.Context, t target) result {
 	r.certChain = st.PeerCertificates
 	r.certErr, r.verifiedChain = s.verify(t, st.PeerCertificates)
 
+	if s.ech {
+		r.ech = s.probeECH(ctx, t)
+	}
 	if s.cnsa1 {
 		r.cnsa1 = s.gradeCNSA(ctx, t, &r, cnsa1)
 	}

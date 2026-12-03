@@ -16,6 +16,7 @@ type jsonResult struct {
 	ALPN        string    `json:"alpn,omitempty"`
 	PQ          *jsonPQ   `json:"pq,omitempty"`
 	Cert        *jsonCert `json:"cert,omitempty"`
+	ECH         *jsonECH  `json:"ech,omitempty"`
 	CNSA1       *jsonCNSA `json:"cnsa_v1,omitempty"`
 	CNSA2       *jsonCNSA `json:"cnsa_v2,omitempty"`
 }
@@ -66,6 +67,9 @@ func (r result) toJSON() jsonResult {
 	if len(r.certChain) > 0 {
 		j.Cert = certJSON(r.certChain[0], r)
 	}
+	if r.ech != nil {
+		j.ECH = r.ech.toJSON()
+	}
 	j.CNSA1, j.CNSA2 = cnsaJSON(r.cnsa1), cnsaJSON(r.cnsa2)
 	return j
 }
@@ -98,4 +102,40 @@ func cnsaJSON(rep *cnsaReport) *jsonCNSA {
 		c.Checks = append(c.Checks, jsonCheck{k.name, k.g.String(), k.note})
 	}
 	return c
+}
+
+// jsonECH: advertised = an ech parameter exists in DNS; enabled = the server
+// accepted a handshake using it. status is no|enabled|rejected|failed|unknown.
+type jsonECH struct {
+	Status       string          `json:"status"`
+	Advertised   bool            `json:"advertised"`
+	Enabled      bool            `json:"enabled"`
+	PublicName   string          `json:"public_name,omitempty"`
+	Configs      []jsonECHConfig `json:"configs,omitempty"`
+	RetryOffered bool            `json:"retry_configs_offered,omitempty"`
+	Error        string          `json:"error,omitempty"`
+}
+
+type jsonECHConfig struct {
+	ID         uint8  `json:"config_id"`
+	KEM        string `json:"kem"`
+	PublicName string `json:"public_name"`
+	Suites     int    `json:"cipher_suites"`
+}
+
+func (e *echInfo) toJSON() *jsonECH {
+	j := &jsonECH{
+		Status:       e.status.String(),
+		Advertised:   e.status != echNone && e.status != echUnknown,
+		Enabled:      e.status == echEnabled,
+		PublicName:   e.publicName(),
+		RetryOffered: e.retryOffered,
+	}
+	for _, c := range e.configs {
+		j.Configs = append(j.Configs, jsonECHConfig{c.ID, kemName(c.KEM), c.PublicName, c.Suites})
+	}
+	if e.err != nil {
+		j.Error = shortErr(e.err)
+	}
+	return j
 }

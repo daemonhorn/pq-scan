@@ -30,17 +30,35 @@ go build -o tlsscan .
 | `-t` | 10s | timeout per handshake |
 | `--verbose` | off | cipher suite, ALPN, probe results, cert details |
 | `--json` | off | one JSON object per host (JSON Lines), always fully detailed; `--verbose` is ignored |
+| `--ech` | off | report Encrypted Client Hello: advertised in DNS and accepted by the server (see below) |
 | `--cnsa-v1` | off | grade each host against NSA CNSA 1.0 (see below) |
 | `--cnsa-v2` | off | grade each host against NSA CNSA 2.0 (see below); may be combined with `--cnsa-v1` |
 
 Output is in input order.
+
+### ECH: `--ech`
+
+Adds an `ECH=` column. ECH is **exposed** when the host's DNS HTTPS record (RFC 9460) carries an `ech`
+parameter, and **enabled** when a TLS 1.3 handshake using that ECHConfigList is accepted by the server.
+The lookup uses the resolvers in `/etc/resolv.conf` (UDP, TCP on truncation, AliasMode followed one level; `_port._https.` for non-443 ports).
+
+| Column | Meaning |
+|---|---|
+| `ECH=enabled(public.name)` | advertised in DNS and accepted by the server; `public.name` is the outer SNI |
+| `ECH=rejected` | advertised, but the server rejected the config (stale DNS, or server has no ECH); `--verbose` shows whether retry configs were offered |
+| `ECH=failed` | advertised, handshake failed for another reason |
+| `ECH=unknown` | the DNS lookup failed |
+| `ECH=no` | no `ech` parameter in DNS (also used for IP-literal hosts) |
+
+`--verbose` adds the decoded configs (id, KEM, public name, cipher suites) and the resolver used.
+Certificate trust is not checked in the ECH handshake; `CERT=` covers that.
 
 ### JSON output
 
 `./tlsscan --json --cnsa-v2 | jq -c 'select(.cnsa_v2.overall=="FAIL") | .host'`
 
 Fields: `host`, `port`, `error` (only when no handshake succeeded), `tls_version`, `cipher_suite`, `alpn`,
-`pq{supported,group}`, `cert{valid,error,subject,issuer,not_before,not_after,key_algorithm,signature_algorithm,san_count,chain_sent,verified_chain_length}`
+`pq{supported,group}`, `ech{status,advertised,enabled,public_name,configs[],retry_configs_offered,error}` (with `--ech`), `cert{valid,error,subject,issuer,not_before,not_after,key_algorithm,signature_algorithm,san_count,chain_sent,verified_chain_length}`
 and, with `--cnsa-v1` / `--cnsa-v2`, `cnsa_v1` / `cnsa_v2` `{overall,checks[{name,grade,note}]}`. Inapplicable fields are omitted.
 
 ## How it works

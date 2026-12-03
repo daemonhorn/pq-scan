@@ -66,6 +66,9 @@ func (r result) summary() string {
 		cert = "CERT=INVALID (" + shortErr(r.certErr) + ")"
 	}
 	line := fmt.Sprintf("%-32s %-7s %-34s %s", r.t, versionName(r.version), pq, cert)
+	if r.ech != nil {
+		line += "  " + r.ech.summary()
+	}
 	if r.cnsa1 != nil {
 		line += "  CNSA1=" + r.cnsa1.short()
 	}
@@ -108,6 +111,9 @@ func (r result) verbose() string {
 		fmt.Fprintf(&b, "    cert error:    %v\n", r.certErr)
 	} else {
 		fmt.Fprintf(&b, "    cert verified: yes (chain of %d to a trusted root)\n", len(r.verifiedChain))
+	}
+	if r.ech != nil {
+		b.WriteString(r.ech.verbose())
 	}
 	for _, rep := range []*cnsaReport{r.cnsa1, r.cnsa2} {
 		if rep == nil {
@@ -177,11 +183,12 @@ func main() {
 		timeout   = flag.Duration("t", 10*time.Second, "timeout per handshake")
 		verbose   = flag.Bool("verbose", false, "print detailed multi-line output per host")
 		jsonOut   = flag.Bool("json", false, "emit one JSON object per host (JSON Lines), always fully detailed")
+		ech       = flag.Bool("ech", false, "report Encrypted Client Hello: advertised in DNS HTTPS record and accepted by the server")
 		cnsa1     = flag.Bool("cnsa-v1", false, "grade each host against NSA CNSA 1.0 (PP-26-4956); adds ~7 probes per host")
 		cnsa2     = flag.Bool("cnsa-v2", false, "grade each host against NSA CNSA 2.0 (PP-26-4956); adds ~7 probes per host")
 	)
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: %s [--verbose] [--json] [--cnsa-v1] [--cnsa-v2] [-f scan-hosts] [-CAfile ca.pem] [-c N] [-t 10s]\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "usage: %s [--verbose] [--json] [--ech] [--cnsa-v1] [--cnsa-v2] [-f scan-hosts] [-CAfile ca.pem] [-c N] [-t 10s]\n", os.Args[0])
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -206,7 +213,7 @@ func main() {
 		*conc = 1
 	}
 
-	s := &scanner{timeout: *timeout, roots: roots, cnsa1: *cnsa1, cnsa2: *cnsa2}
+	s := &scanner{timeout: *timeout, roots: roots, ech: *ech, cnsa1: *cnsa1, cnsa2: *cnsa2}
 	ctx := context.Background()
 
 	// Scan concurrently but print in input order as results become ready.
