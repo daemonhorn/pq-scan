@@ -328,7 +328,7 @@ func (s *scanner) probeECH(ctx context.Context, t target) *echInfo {
 			// server as a failure. We only classify here; trust is graded by CERT.
 			EncryptedClientHelloRejectionVerify: func(tls.ConnectionState) error { return nil },
 		}}
-		conn, err := d.DialContext(hctx, "tcp", t.addr())
+		conn, err := d.DialContext(hctx, t.dialNetwork(), t.addr())
 		cancel()
 		if err == nil {
 			st := conn.(*tls.Conn).ConnectionState()

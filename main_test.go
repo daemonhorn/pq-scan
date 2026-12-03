@@ -133,7 +133,7 @@ func TestScanConnectionRefused(t *testing.T) {
 	_, port, _ := net.SplitHostPort(l.Addr().String())
 	l.Close()
 	s := &scanner{timeout: 2 * time.Second}
-	r := s.scan(context.Background(), target{"127.0.0.1", port})
+	r := s.scan(context.Background(), target{host: "127.0.0.1", port: port})
 	if r.err == nil || !strings.Contains(r.summary(), "ERROR") {
 		t.Fatalf("want ERROR line, got %q", r.summary())
 	}
@@ -148,7 +148,7 @@ func TestParseHosts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []target{{"example.com", "443"}, {"foo.org", "8443"}, {"bar.net", "443"}, {"::1", "444"}}
+	want := []target{{host: "example.com", port: "443"}, {host: "foo.org", port: "8443"}, {host: "bar.net", port: "443"}, {host: "::1", port: "444"}}
 	if len(got) != len(want) {
 		t.Fatalf("got %v want %v", got, want)
 	}

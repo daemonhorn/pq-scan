@@ -28,7 +28,7 @@ func suiteProbe(ctx context.Context, t target, suites []uint16, timeout time.Dur
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	d := net.Dialer{}
-	conn, err := d.DialContext(ctx, "tcp", t.addr())
+	conn, err := d.DialContext(ctx, t.dialNetwork(), t.addr())
 	if err != nil {
 		return 0, false, err
 	}

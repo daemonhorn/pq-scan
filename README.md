@@ -28,6 +28,9 @@ go build -o tlsscan .
 | `-CAfile` | OS trust store | PEM bundle of trusted roots; **replaces** the OS store |
 | `-c` | 50 | concurrent scans |
 | `-t` | 10s | timeout per handshake |
+| `-4` | off | force IPv4 for every connection |
+| `-6` | off | force IPv6 for every connection |
+| `--dual-stack` | off | scan each host over **both** families (one line per family); mutually exclusive with `-4`/`-6` |
 | `--verbose` | off | cipher suite, ALPN, probe results, cert details |
 | `--json` | off | one JSON object per host (JSON Lines), always fully detailed; `--verbose` is ignored |
 | `--ech` | off | report Encrypted Client Hello: advertised in DNS and accepted by the server (see below) |
@@ -35,6 +38,22 @@ go build -o tlsscan .
 | `--cnsa-v2` | off | grade each host against NSA CNSA 2.0 (see below); may be combined with `--cnsa-v1` |
 
 Output is in input order.
+
+### IP family: `-4`, `-6`, `--dual-stack`
+
+By default nothing is forced: the OS and Go's dialer choose the address family. `-4` / `-6` dial `tcp4` / `tcp6` for
+**every** probe of a host (handshakes, the CNSA raw ClientHello probe, the ECH handshake), so all results describe one family.
+`--dual-stack` scans each hostname twice and tags the lines:
+
+```
+google.com:443 [v4]   TLS1.3  PQ=yes (X25519MLKEM768)  CERT=ok
+google.com:443 [v6]   TLS1.3  PQ=yes (X25519MLKEM768)  CERT=ok
+github.com:443 [v4]   TLS1.3  PQ=no                    CERT=ok
+github.com:443 [v6]   ERROR no IPv6 address (no AAAA record)
+```
+
+IP-literal hosts only use their own family. `--json` records gain `address` (the IP connected to) and `ip_version`;
+`--verbose` prints the address. The DNS lookup for `--ech` is unaffected by these flags.
 
 ### ECH: `--ech`
 

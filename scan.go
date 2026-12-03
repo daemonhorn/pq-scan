@@ -14,15 +14,29 @@ import (
 // target is one host:port to scan.
 type target struct {
 	host, port string
+	network    string // "" (OS/Go chooses, the default), "tcp4" or "tcp6"
+	tag        string // shown after the host in --dual-stack output: "v4" or "v6"
+}
+
+// dialNetwork is the network passed to every dial for this target.
+func (t target) dialNetwork() string {
+	if t.network == "" {
+		return "tcp"
+	}
+	return t.network
 }
 
 func (t target) addr() string { return net.JoinHostPort(t.host, t.port) }
 
 func (t target) String() string {
+	hp := t.host + ":" + t.port
 	if strings.Contains(t.host, ":") { // IPv6 literal
-		return t.addr()
+		hp = t.addr()
 	}
-	return t.host + ":" + t.port
+	if t.tag != "" {
+		hp += " [" + t.tag + "]"
+	}
+	return hp
 }
 
 // Key exchange groups used by the probes.
@@ -78,6 +92,7 @@ type probe struct {
 	state *tls.ConnectionState
 	err   error
 	took  time.Duration
+	addr  string // remote IP the handshake connected to
 }
 
 func (p probe) ok() bool { return p.err == nil }
@@ -93,6 +108,7 @@ type hello struct {
 type result struct {
 	t             target
 	err           error  // set if no handshake succeeded at all
+	addr          string // IP address the scan connected to
 	version       uint16 // negotiated TLS version
 	cipher        string
 	alpn          string
@@ -141,13 +157,13 @@ func (s *scanner) handshake(ctx context.Context, t target, h hello) probe {
 		cfg.ServerName = t.host
 	}
 	d := &tls.Dialer{NetDialer: &net.Dialer{}, Config: cfg}
-	conn, err := d.DialContext(ctx, "tcp", t.addr())
+	conn, err := d.DialContext(ctx, t.dialNetwork(), t.addr())
 	if err != nil {
 		return probe{err: err, took: time.Since(start)}
 	}
 	defer conn.Close()
 	st := conn.(*tls.Conn).ConnectionState()
-	return probe{state: &st, took: time.Since(start)}
+	return probe{state: &st, took: time.Since(start), addr: remoteIP(conn)}
 }
 
 func (s *scanner) scan(ctx context.Context, t target) result {
@@ -172,6 +188,7 @@ func (s *scanner) scan(ctx context.Context, t target) result {
 	}
 
 	st := final.state
+	r.addr = final.addr
 	r.version = st.Version
 	r.cipher = tls.CipherSuiteName(st.CipherSuite)
 	r.alpn = st.NegotiatedProtocol
@@ -210,4 +227,24 @@ func (s *scanner) verify(t target, chain []*x509.Certificate) (error, []*x509.Ce
 		return err, nil
 	}
 	return nil, chains[0]
+}
+
+// remoteIP returns the IP (without port) of conn's peer.
+func remoteIP(conn net.Conn) string {
+	if a, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
+		return a.IP.String()
+	}
+	return ""
+}
+
+// ipVersion reports 4 or 6 for an IP string, 0 if it is not one.
+func ipVersion(addr string) int {
+	ip := net.ParseIP(addr)
+	switch {
+	case ip == nil:
+		return 0
+	case ip.To4() != nil:
+		return 4
+	}
+	return 6
 }

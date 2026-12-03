@@ -50,7 +50,7 @@ func TestJSONErrorAndNoCNSA(t *testing.T) {
 	_, port, _ := net.SplitHostPort(l.Addr().String())
 	l.Close()
 	s := &scanner{timeout: 2 * time.Second}
-	b, _ := json.Marshal(s.scan(context.Background(), target{"127.0.0.1", port}).toJSON())
+	b, _ := json.Marshal(s.scan(context.Background(), target{host: "127.0.0.1", port: port}).toJSON())
 	var m map[string]any
 	json.Unmarshal(b, &m)
 	if m["error"] == nil || m["pq"] != nil || m["cert"] != nil || m["cnsa_v1"] != nil || m["cnsa_v2"] != nil {

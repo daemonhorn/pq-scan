@@ -174,7 +174,7 @@ func TestCNSALegacyTLSAccepted(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	s := &scanner{timeout: 5 * time.Second, roots: p.pool, cnsa1: true, cnsa2: true}
-	r := s.scan(context.Background(), target{"localhost", port})
+	r := s.scan(context.Background(), target{host: "localhost", port: port})
 	if r.err != nil {
 		t.Fatalf("scan: %v", r.err)
 	}
@@ -196,7 +196,7 @@ func TestSuiteProbeAlert(t *testing.T) {
 		c.Write([]byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28}) // fatal handshake_failure
 	}()
 	_, port, _ := net.SplitHostPort(l.Addr().String())
-	_, ok, err := suiteProbe(context.Background(), target{"127.0.0.1", port}, []uint16{suiteAES256GCM}, 3*time.Second)
+	_, ok, err := suiteProbe(context.Background(), target{host: "127.0.0.1", port: port}, []uint16{suiteAES256GCM}, 3*time.Second)
 	if err != nil || ok {
 		t.Fatalf("alert should be a clean rejection, got ok=%v err=%v", ok, err)
 	}

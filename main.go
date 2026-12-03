@@ -55,7 +55,7 @@ func shortErr(err error) string {
 
 func (r result) summary() string {
 	if r.err != nil {
-		return fmt.Sprintf("%-32s ERROR %s", r.t, shortErr(r.err))
+		return fmt.Sprintf("%-32s ERROR %s", r.t, familyErr(r.t, shortErr(r.err)))
 	}
 	pq := "PQ=no"
 	if r.pq {
@@ -87,6 +87,9 @@ func (r result) verbose() string {
 			fmt.Fprintf(&b, "    classic probe: failed in %v: %v\n", r.classic.took.Round(time.Millisecond), r.classic.err)
 		}
 		return b.String()
+	}
+	if r.addr != "" {
+		fmt.Fprintf(&b, "    address:       %s (IPv%d)\n", r.addr, ipVersion(r.addr))
 	}
 	fmt.Fprintf(&b, "    cipher suite:  %s\n", r.cipher)
 	if r.alpn != "" {
@@ -181,6 +184,9 @@ func main() {
 		caFile    = flag.String("CAfile", "", "PEM bundle of trusted CA certificates (default: OS trust store)")
 		conc      = flag.Int("c", 50, "number of concurrent scans")
 		timeout   = flag.Duration("t", 10*time.Second, "timeout per handshake")
+		only4     = flag.Bool("4", false, "force IPv4 for all connections")
+		only6     = flag.Bool("6", false, "force IPv6 for all connections")
+		dual      = flag.Bool("dual-stack", false, "scan every host over both IPv4 and IPv6 (one line per family)")
 		verbose   = flag.Bool("verbose", false, "print detailed multi-line output per host")
 		jsonOut   = flag.Bool("json", false, "emit one JSON object per host (JSON Lines), always fully detailed")
 		ech       = flag.Bool("ech", false, "report Encrypted Client Hello: advertised in DNS HTTPS record and accepted by the server")
@@ -188,7 +194,7 @@ func main() {
 		cnsa2     = flag.Bool("cnsa-v2", false, "grade each host against NSA CNSA 2.0 (PP-26-4956); adds ~7 probes per host")
 	)
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: %s [--verbose] [--json] [--ech] [--cnsa-v1] [--cnsa-v2] [-f scan-hosts] [-CAfile ca.pem] [-c N] [-t 10s]\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "usage: %s [-4|-6|--dual-stack] [--verbose] [--json] [--ech] [--cnsa-v1] [--cnsa-v2] [-f scan-hosts] [-CAfile ca.pem] [-c N] [-t 10s]\n", os.Args[0])
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -209,6 +215,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(2)
 	}
+	mode, err := pickIPMode(*only4, *only6, *dual)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(2)
+	}
+	targets = applyIPMode(targets, mode)
 	if *conc < 1 {
 		*conc = 1
 	}
