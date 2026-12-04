@@ -737,3 +737,8 @@ mailchi.mp
 porkbun.com
 t-mobile.com
 xing.com
+
+# Reference hosts (not from Tranco): closest known public endpoints to CNSA 2.0 (accept ML-KEM-1024), added 2026-12-03.
+# Both still fail CNSA 2.0 on groups and cert; see README.
+test.openquantumsafe.org
+kms-fips.us-east-1.amazonaws.com
