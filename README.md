@@ -30,6 +30,12 @@ make test
 Run from the repository root so the default host lists are found: `scan-hosts` (the Tranco top 1000,
 pruned to 734 reachable hosts; the 266 removed are in `scan-hosts.removed`) and `ssh-hosts` (a few public Git SSH endpoints).
 
+The end of `scan-hosts` has two reference hosts that are not from Tranco: `test.openquantumsafe.org` and
+`kms-fips.us-east-1.amazonaws.com`. As of 2026-12-03 they were the closest public endpoints found to CNSA 2.0:
+both accept ML-KEM-1024 (`SecP384r1MLKEM1024`) and negotiate TLS 1.3. Both still grade `CNSA2=FAIL[groups,cert]`:
+they also accept `X25519MLKEM768`, and their certificates are ECDSA P-256 and RSA-2048, not ML-DSA-87.
+No public host passed either CNSA version in the scan that found them, so these are near-misses, not passing examples.
+
 `go.mod` pins Go 1.27.4 for the ML-KEM-1024 groups, the negotiated-group API and ML-DSA certificate
 support in `crypto/tls`. With the default `GOTOOLCHAIN=auto`, a system Go that is 1.27.4 or newer is
 used as is; an older one downloads the pinned toolchain (checksum-verified). `crypto/tls` depends on
