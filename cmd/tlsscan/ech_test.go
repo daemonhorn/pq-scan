@@ -7,6 +7,9 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"net"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -221,4 +224,47 @@ func mustQuery(t *testing.T, name string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestKEMName(t *testing.T) {
+	for id, want := range map[uint16]string{
+		0x0020: "DHKEM(X25519)", 0x0021: "DHKEM(X448)", 0x0030: "X25519Kyber768Draft00",
+		0x0040: "ML-KEM-512", 0x0042: "ML-KEM-1024", 0x0051: "MLKEM1024-P384",
+		0x647a: "MLKEM768-X25519", 0x1234: "kem-0x1234",
+	} {
+		if got := kemName(id); got != want {
+			t.Errorf("kemName(%#04x) = %q, want %q", id, got, want)
+		}
+	}
+	if kemNote(0x647a) != " (X-Wing)" || kemNote(0x0030) != " (obsolete)" || kemNote(0x0042) != "" {
+		t.Error("kemNote")
+	}
+}
+
+func TestResolvConfServers(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "resolv.conf")
+	os.WriteFile(p, []byte("# comment\nnameserver 192.0.2.53\nsearch example.com\nnameserver fe80::1%eth0\nnameserver 2001:db8::53\n"), 0o644)
+	got := strings.Join(resolvConfServers(p), ",")
+	if want := "192.0.2.53:53,[fe80::1]:53,[2001:db8::53]:53"; got != want {
+		t.Errorf("resolvConfServers = %s, want %s", got, want)
+	}
+	if s := resolvConfServers(filepath.Join(t.TempDir(), "missing")); s != nil {
+		t.Errorf("missing file: %v", s)
+	}
+}
+
+// TestGoResolverServers checks that DNS servers are discovered through Go's
+// resolver: the only source on Windows, where there is no /etc/resolv.conf.
+func TestGoResolverServers(t *testing.T) {
+	servers := goResolverServers()
+	if len(servers) == 0 {
+		t.Skip("no DNS servers configured on this machine")
+	}
+	for _, s := range servers {
+		host, port, err := net.SplitHostPort(s)
+		if err != nil || port != "53" || net.ParseIP(host) == nil {
+			t.Errorf("server %q is not a literal IP:53", s)
+		}
+	}
+	t.Logf("discovered %v", servers)
 }

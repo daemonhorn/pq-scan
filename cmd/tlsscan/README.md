@@ -88,7 +88,9 @@ IP-literal hosts only use their own family. `--json` records gain `address` (the
 
 Adds an `ECH=` column. ECH is **exposed** when the host's DNS HTTPS record (RFC 9460) carries an `ech`
 parameter, and **enabled** when a TLS 1.3 handshake using that ECHConfigList is accepted by the server.
-The lookup uses the resolvers in `/etc/resolv.conf` (UDP, TCP on truncation, AliasMode followed one level; `_port._https.` for non-443 ports).
+The lookup queries the system's DNS servers directly (UDP, TCP on truncation, AliasMode followed one level;
+`_port._https.` for non-443 ports). They come from `/etc/resolv.conf`; where there is none (Windows), from the
+servers Go's own resolver uses, which on Windows are those of each active adapter that has a default gateway.
 
 | Column | Meaning |
 |---|---|
@@ -98,7 +100,10 @@ The lookup uses the resolvers in `/etc/resolv.conf` (UDP, TCP on truncation, Ali
 | `ECH=unknown` | the DNS lookup failed |
 | `ECH=no` | no `ech` parameter in DNS (also used for IP-literal hosts) |
 
-`--verbose` adds the decoded configs (id, KEM, public name, cipher suites) and the resolver used.
+`--verbose` adds the decoded configs (id, KEM, public name, cipher suites) and the resolver used. KEMs are named from the
+IANA HPKE registry and draft-ietf-hpke-pq: DHKEM P-256/384/521, X25519, X448; ML-KEM-512/768/1024 (`0x0040`-`0x0042`);
+MLKEM768-P256, MLKEM1024-P384; `0x647a` MLKEM768-X25519 (IANA: X-Wing); `0x0030` X25519Kyber768Draft00 (obsolete).
+`--verbose` adds the X-Wing and obsolete labels; the JSON `kem` values are the bare names.
 Certificate trust is not checked in the ECH handshake; `CERT=` covers that.
 
 ### JSON output
@@ -133,7 +138,7 @@ google.com:443   TLS1.3  PQ=yes (X25519MLKEM768)  CERT=ok  CNSA1=FAIL[ver,kex,gr
 | `kex` (§2) | ECDH **P-384** accepted passes; P-521 only warns; else fails. PQ not required | **ML-KEM-1024** (`MLKEM1024` / `SecP384r1MLKEM1024`) passes; classical only or ML-KEM-768 only fails |
 | `groups` (§2, §5) | fails if X25519 or P-256 accepted | fails if anything but ML-KEM-1024 groups accepted (incl. classical P-384/P-521, ML-KEM-768 hybrids) |
 | `suite` (App.) | only AES-256-GCM-SHA384 passes; AES-128/ChaCha20 also enabled warns; no AES-256 fails | same |
-| `cert` (§3, §4, App.) | whole chain: RSA >= 3072 or ECDSA P-384 with SHA-384 passes; RSA-2048, P-521 or SHA-512 warns; P-256, Ed25519, DSA, SHA-256 fail; ML-DSA-87 warns (outside CNSA 1.0) | **ML-DSA-87** passes; classical RSA >= 3072 / P-384 / P-521 with SHA-384/512 warns (CNSA 2.0 requires ML-DSA-87); weaker fails |
+| `cert` (§3, §4, App.) | whole chain: RSA >= 3072 or ECDSA P-384 with SHA-384 passes; RSA-2048, P-521 or SHA-512 warns; P-256, Ed25519, DSA, SHA-256 fail; ML-DSA-87 and composite ML-DSA-87 warn (outside CNSA 1.0) | **ML-DSA-87** passes; composite ML-DSA-87 (e.g. `MLDSA87-ECDSA-P384-SHA512`) and classical RSA >= 3072 / P-384 / P-521 with SHA-384/512 warn (CNSA 2.0 specifies ML-DSA-87 alone); weaker fails |
 
 A host's overall grade is its worst check; the column lists the checks at that grade.
 Probes that time out are graded WARN ("inconclusive"), not FAIL.
@@ -143,13 +148,23 @@ code signing, vendor engagement, mitigation plans, isolation, live traffic detec
 size; whether TLS 1.2 hosts use the exact CNSA 1.0 suites beyond the AES-256-GCM-SHA384 probe.
 The advisory targets national security systems, so expect nearly every public site to FAIL.
 
+Composite ML-DSA (RFC 10073) and SLH-DSA (RFC 9909) keys and signatures are not parsed by Go's `crypto/x509`;
+`cmd/tlsscan/pqoid.go` recognizes them by OID. Composites built on ML-DSA-44/65 fail; SLH-DSA fails under both
+profiles (it is in neither CNSA suite). A leaf with one of these keys cannot complete a Go handshake, so in practice
+they are graded when they appear as an intermediate or root.
+
+The `groups` check only sees groups Go can offer: X25519, P-256/384/521, X25519MLKEM768, SecP256r1MLKEM768,
+SecP384r1MLKEM1024 and MLKEM1024. Other registered groups (pure MLKEM512/MLKEM768 `0x0200`/`0x0201`,
+SecP256r1MLKEM512 `0x11E9`, MLKEM512X25519 `0x11EA`, curveSM2MLKEM768 `0x11EE`, MLKEM1024X448 `0x11EF`, and the
+obsolete Kyber drafts `0x6399`/`0x639A`) are not probed, so a server that accepts only those reports `PQ=no`.
+
 TLS 1.3 cipher suites cannot be restricted in Go's `crypto/tls`, so the `suite` check sends its own
 minimal ClientHello (`cmd/tlsscan/rawprobe.go`) and reads the suite from the plaintext ServerHello.
 
 ## Notes
 
-- "PQ" means a post-quantum key exchange group. The `CERT` check does not require PQ certificates; `--cnsa-v1` and `--cnsa-v2` recognize ML-DSA-87 certificates if a server presents one.
-- A server reporting `PQ=no` may still support PQ under another SNI/port or only the pre-standard Kyber draft group.
+- "PQ" means a post-quantum key exchange group. The `CERT` check does not require PQ certificates; `--cnsa-v1` and `--cnsa-v2` recognize ML-DSA, composite ML-DSA and SLH-DSA certificates.
+- A server reporting `PQ=no` may still support PQ under another SNI/port, or only through a group tlsscan does not probe (see the `groups` note above).
 - `scan-hosts` is a snapshot of the [Tranco](https://tranco-list.eu) top 1000 (2026-12-02), pruned to the **734** hosts that accept TCP connections. Tranco ranks domains by traffic, so the raw list includes infrastructure/CDN domains with no HTTPS site (`akamai.net`, `root-servers.net`...); the 266 that never connected over IPv4 or IPv6 in three runs are listed in `scan-hosts.removed` (original rank order) so they can be restored. Hosts that connect but then reset or send a TLS alert are kept, since the server is reachable. A few kept hosts still time out intermittently.
 - **Toolchain:** `go.mod` pins `go 1.27.4`, the release that adds the ML-KEM-1024 groups, the `CurveID` result and ML-DSA certificate parsing in `crypto/tls`/`crypto/x509`. With the default `GOTOOLCHAIN=auto`, a system Go that is 1.27.4 or newer is used as is; an older one downloads (checksum-verified) the pinned toolchain. With `GOTOOLCHAIN=local` and an older Go the build fails. Go's `crypto/tls` depends on dozens of std-internal packages, so it is not vendored into the repo.
 

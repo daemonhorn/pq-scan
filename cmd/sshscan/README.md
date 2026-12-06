@@ -46,18 +46,26 @@ Grades are PASS / WARN / FAIL; a host's overall grade is its worst check.
 | `ver` | `SSH-2.0` passes; an `SSH-1.99` banner (also speaks SSHv1) fails | same |
 | `kex` | `ecdh-sha2-nistp384` or `diffie-hellman-group15..18-sha512` (DH >= 3072) passes; `nistp521` only warns | any `mlkem1024*` method passes; ML-KEM-768 / `sntrup761` only, or classical only, fails |
 | `kexweak` | fails if anything non-approved is advertised: `curve25519-*`, `ecdh-sha2-nistp256`, `group14` and smaller, any SHA-1 method. `ecdh-sha2-nistp521` and `diffie-hellman-group-exchange-sha256` (modulus size not visible) warn. PQ methods are ignored | fails if anything other than `mlkem1024*` is advertised, including classical P-384 and ML-KEM-768 hybrids |
-| `hostkey` | worst advertised algorithm. `ecdsa-sha2-nistp384` passes; `rsa-sha2-512` passes at RSA >= 3072, warns at 2048; `nistp521` and ML-DSA-87 warn; `nistp256`, Ed25519, DSA, `ssh-rsa` (SHA-1), `rsa-sha2-256` fail | ML-DSA-87 passes; classical `nistp384`/`nistp521`/RSA >= 3072 warn; everything else fails |
-| `cipher` | `aes256-gcm@openssh.com` / `aes256-ctr`: only those passes; approved plus others (AES-128, ChaCha20, ...) warns; none approved fails | same |
-| `mac` | `hmac-sha2-512[-etm@openssh.com]`: same shape as `cipher` | same |
+| `hostkey` | worst advertised algorithm. `ecdsa-sha2-nistp384` passes; `rsa-sha2-512` passes at RSA >= 3072, warns at 2048; `nistp521`, ML-DSA-87 and composite ML-DSA-87 warn; `nistp256`, Ed25519, DSA, `ssh-rsa` (SHA-1), `rsa-sha2-256`, ML-DSA-44/65 fail | `ssh-mldsa-87` passes; composite ML-DSA-87 (`ssh-mldsa87-p384`) and classical `nistp384`/`nistp521`/RSA >= 3072 warn; everything else fails, including ML-DSA-44/65 and `ssh-mldsa44-ed25519` |
+| `cipher` | `aes256-gcm@openssh.com` / `aes256-ctr` / `AEAD_AES_256_GCM`: only those passes; approved plus others (AES-128, ChaCha20, ...) warns; none approved fails | same |
+| `mac` | `hmac-sha2-512[-etm@openssh.com]` / `AEAD_AES_256_GCM`: same shape as `cipher`; an empty MAC list passes when every cipher is AEAD | same |
 
 `hmac-sha2-512` is accepted under CNSA 1.0 although Table II names SHA-384, because SSH defines no SHA-384 MAC.
-The MAC list is graded even when only AEAD ciphers are configured (OpenSSH always advertises MACs).
+ML-DSA host keys are matched by parameter set across the spellings in use: `ssh-mldsa-87` (draft-sfluhrer-ssh-mldsa,
+Go's x/crypto/ssh, and the CNSA 2.0 SSH profile draft-becker-cnsa2-ssh-profile), the composites `ssh-mldsa44-ed25519`
+(OpenSSH 10.6 default) and `ssh-mldsa87-p384` (draft-ietf-sshm-composite-sigs), and older `ssh-mldsa87` / `ml-dsa-87`,
+each with or without a `-cert`, `-cert-v01@openssh.com` or `-cert-v01@golang.org` suffix. A composite on ML-DSA-87 warns
+under CNSA 2.0 because the profile lists only `ssh-mldsa-87`.
+
+A non-empty MAC list is graded even when only AEAD ciphers are configured (OpenSSH always advertises MACs, though
+none is negotiated with an AEAD cipher). Only an empty MAC list with all-AEAD ciphers is treated as no MAC in use.
 
 ## Caveats
 
-- **Untested against real servers:** ML-KEM-1024 key exchange names (`mlkem1024nistp384-sha384`, from the
-  draft) and ML-DSA host keys. OpenSSH 10 cannot produce either yet, so those paths are covered by
-  grading tests on synthetic server descriptions only. Matching is by name prefix/substring.
+- **Untested against real servers:** ML-KEM-1024 key exchange (`mlkem1024nistp384-sha384` from RFC 10042,
+  `mlkem1024-sha384` from draft-harrison-sshm-mlkem) and ML-DSA-87 host keys. No released OpenSSH offers them
+  by default, so those paths are covered by grading tests on synthetic server descriptions. OpenSSH 10.6's
+  default `ssh-mldsa44-ed25519` has been seen live. Key exchange matching is by name prefix.
 - Algorithm support is read, not exercised, so a misconfigured server could advertise something it
   then fails to negotiate.
 - Pre-authentication connections that drop are logged by some servers and may count against OpenSSH

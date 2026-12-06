@@ -22,6 +22,7 @@ package main
 // not observable from a remote TLS handshake and is out of scope.
 
 import (
+	"bytes"
 	"context"
 	"crypto/dsa"
 	"crypto/ecdsa"
@@ -328,17 +329,20 @@ func cnsaCert(r *result, rep *cnsaReport) {
 		case i == len(chain)-1:
 			role = "root"
 		}
-		kg, kn := gradeKey(c.PublicKey, rep.profile)
+		kg, kn := gradeCertKey(c, rep.profile)
 		if i == 0 {
 			leafDesc = kn
 		}
 		if kg > worst {
 			worst, note = kg, role+" key: "+kn
 		}
-		if i == len(chain)-1 && c.CheckSignatureFrom(c) == nil {
+		// Go cannot check a self-signature it does not know (composite ML-DSA,
+		// SLH-DSA); fall back to issuer == subject for those.
+		if i == len(chain)-1 && (c.CheckSignatureFrom(c) == nil ||
+			c.SignatureAlgorithm == x509.UnknownSignatureAlgorithm && bytes.Equal(c.RawIssuer, c.RawSubject)) {
 			continue // self-signed root
 		}
-		if sg, sn := gradeSig(c.SignatureAlgorithm, rep.profile); sg > worst {
+		if sg, sn := gradeCertSig(c, rep.profile); sg > worst {
 			worst, note = sg, role+" signature: "+sn
 		}
 	}

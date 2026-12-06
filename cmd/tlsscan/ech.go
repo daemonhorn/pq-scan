@@ -19,6 +19,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -127,9 +128,51 @@ func parseECHConfigList(b []byte) ([]echConfig, error) {
 	return out, nil
 }
 
-// systemDNSServers returns the nameservers from /etc/resolv.conf as host:port.
-func systemDNSServers() []string {
-	f, err := os.Open("/etc/resolv.conf")
+// systemDNS returns the system's DNS servers, looked up once per run.
+var systemDNS = sync.OnceValue(func() []string {
+	if servers := resolvConfServers("/etc/resolv.conf"); len(servers) > 0 {
+		return servers
+	}
+	return goResolverServers()
+})
+
+// errNoDial refuses the DNS connections goResolverServers intercepts.
+var errNoDial = errors.New("pq-scan: DNS server discovery only")
+
+// goResolverServers returns the DNS servers Go's own resolver would use, as
+// host:port. Go reads them from GetAdaptersAddresses on Windows (and from
+// /etc/resolv.conf on Unix) and passes each one to Resolver.Dial as a literal
+// IP address. Every dial is refused, so Go moves on to the next server and no
+// query is ever sent. This is how --ech finds DNS servers on Windows.
+func goResolverServers() []string {
+	var (
+		mu   sync.Mutex
+		out  []string
+		seen = map[string]bool{}
+	)
+	r := &net.Resolver{
+		PreferGo: true,
+		Dial: func(_ context.Context, _, address string) (net.Conn, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if !seen[address] {
+				seen[address] = true
+				out = append(out, address)
+			}
+			return nil, errNoDial
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	r.LookupTXT(ctx, "dns-discovery.pq-scan.invalid.") // fails by design; only the dials matter
+	mu.Lock()
+	defer mu.Unlock()
+	return out
+}
+
+// resolvConfServers returns the nameservers in a resolv.conf file as host:port.
+func resolvConfServers(path string) []string {
+	f, err := os.Open(path)
 	if err != nil {
 		return nil
 	}
@@ -277,7 +320,7 @@ func (s *scanner) lookupECH(ctx context.Context, t target) (lists [][]byte, serv
 	}
 	servers := s.dnsServers
 	if len(servers) == 0 {
-		servers = systemDNSServers()
+		servers = systemDNS()
 	}
 	if len(servers) == 0 {
 		return nil, "", errors.New("no DNS servers configured")
@@ -403,7 +446,7 @@ func (e *echInfo) verbose() string {
 	fmt.Fprintf(&b, "    ech:           advertised via DNS HTTPS record (resolver %s)\n", e.dnsServer)
 	for _, c := range e.configs {
 		fmt.Fprintf(&b, "    ech config:    id=%d kem=%s public_name=%s suites=%d max_name_len=%d\n",
-			c.ID, kemName(c.KEM), c.PublicName, c.Suites, c.MaxNameLen)
+			c.ID, kemName(c.KEM)+kemNote(c.KEM), c.PublicName, c.Suites, c.MaxNameLen)
 	}
 	switch e.status {
 	case echEnabled:
@@ -416,6 +459,19 @@ func (e *echInfo) verbose() string {
 	return b.String()
 }
 
+// kemNote is shown after kemName in --verbose output only, so the JSON "kem"
+// values stay plain identifiers.
+func kemNote(id uint16) string {
+	switch id {
+	case 0x0030:
+		return " (obsolete)"
+	case 0x647a:
+		return " (X-Wing)"
+	}
+	return ""
+}
+
+// kemName names an HPKE KEM ID from the IANA HPKE registry and draft-ietf-hpke-pq.
 func kemName(id uint16) string {
 	switch id {
 	case 0x0010:
@@ -426,6 +482,12 @@ func kemName(id uint16) string {
 		return "DHKEM(P-521)"
 	case 0x0020:
 		return "DHKEM(X25519)"
+	case 0x0021:
+		return "DHKEM(X448)"
+	case 0x0030:
+		return "X25519Kyber768Draft00"
+	case 0x0040:
+		return "ML-KEM-512"
 	case 0x0041:
 		return "ML-KEM-768"
 	case 0x0042:
@@ -434,7 +496,7 @@ func kemName(id uint16) string {
 		return "MLKEM768-P256"
 	case 0x0051:
 		return "MLKEM1024-P384"
-	case 0x647a:
+	case 0x647a: // draft-ietf-hpke-pq name; IANA lists it as X-Wing
 		return "MLKEM768-X25519"
 	}
 	return fmt.Sprintf("kem-0x%04x", id)

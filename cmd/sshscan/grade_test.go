@@ -47,6 +47,14 @@ func TestGradeMLDSAHostKey(t *testing.T) {
 		{"ecdsa-sha2-nistp521", gWarn, gWarn}, {"ecdsa-sha2-nistp256", gFail, gFail},
 		{"ssh-ed25519", gFail, gFail}, {"sk-ssh-ed25519@openssh.com", gFail, gFail}, {"ssh-dss", gFail, gFail},
 		{"ssh-rsa", gFail, gFail}, {"rsa-sha2-256", gFail, gFail},
+		// draft-sfluhrer-ssh-mldsa / x/crypto/ssh names, with their certificates
+		{"ssh-mldsa-87", gWarn, gPass}, {"ssh-mldsa-65", gFail, gFail}, {"ssh-mldsa-44", gFail, gFail},
+		{"ssh-mldsa-87-cert-v01@golang.org", gWarn, gPass}, {"ssh-mldsa-44-cert-v01@golang.org", gFail, gFail},
+		{"ml-dsa-87", gWarn, gPass},
+		// draft-ietf-sshm-composite-sigs: composites are PQ but not the profile's ssh-mldsa-87
+		{"ssh-mldsa87-p384", gWarn, gWarn}, {"ssh-mldsa87-p384-cert", gWarn, gWarn},
+		{"ssh-mldsa44-ed25519", gFail, gFail}, {"ssh-mldsa44-ed25519-cert", gFail, gFail},
+		{"ssh-mldsa44-ed25519@openssh.com", gFail, gFail},
 	} {
 		if g, n := gradeHostKey(tc.alg, 0, 1); g != tc.v1 {
 			t.Errorf("v1 %s = %s (%s), want %s", tc.alg, g, n, tc.v1)
@@ -55,6 +63,52 @@ func TestGradeMLDSAHostKey(t *testing.T) {
 			t.Errorf("v2 %s = %s (%s), want %s", tc.alg, g, n, tc.v2)
 		}
 	}
+}
+
+func TestGradeMLDSANotes(t *testing.T) {
+	// A composite with Ed25519 must be reported as ML-DSA-44, not as EdDSA.
+	if _, n := gradeHostKey("ssh-mldsa44-ed25519", 0, 2); !strings.Contains(n, "ML-DSA-44") {
+		t.Errorf("ssh-mldsa44-ed25519 note = %q", n)
+	}
+	if _, n := gradeHostKey("ssh-mldsa87-p384", 0, 2); !strings.Contains(n, "composite") {
+		t.Errorf("ssh-mldsa87-p384 note = %q", n)
+	}
+	for base, want := range map[string]string{
+		"ecdsa-sha2-nistp384-cert-v01@openssh.com": "ecdsa-sha2-nistp384",
+		"ssh-mldsa-87-cert-v01@golang.org":         "ssh-mldsa-87",
+		"ssh-mldsa87-p384-cert":                    "ssh-mldsa87-p384",
+		"sk-ssh-ed25519@openssh.com":               "sk-ssh-ed25519",
+	} {
+		if got := hostKeyBase(base); got != want {
+			t.Errorf("hostKeyBase(%q) = %q, want %q", base, got, want)
+		}
+	}
+}
+
+func TestGradeAEADCiphersAndMACs(t *testing.T) {
+	in := fakeInit("mlkem1024-sha384")
+	in.EncC2S, in.EncS2C = []string{"AEAD_AES_256_GCM"}, []string{"AEAD_AES_256_GCM"}
+	in.MacC2S, in.MacS2C = []string{"AEAD_AES_256_GCM"}, []string{"AEAD_AES_256_GCM"}
+	r := gradeServer(&probeResult{banner: "SSH-2.0-x", init: in}, 2)
+	want(t, r, "kex", gPass) // pure ML-KEM-1024 (draft-harrison-sshm-mlkem)
+	want(t, r, "cipher", gPass)
+	want(t, r, "mac", gPass)
+
+	// No MACs at all is fine when every cipher is AEAD.
+	in.EncC2S, in.EncS2C = []string{"aes256-gcm@openssh.com"}, []string{"aes256-gcm@openssh.com"}
+	in.MacC2S, in.MacS2C = nil, nil
+	r = gradeServer(&probeResult{banner: "SSH-2.0-x", init: in}, 2)
+	want(t, r, "cipher", gPass)
+	want(t, r, "mac", gPass)
+
+	// But not when a non-AEAD cipher could need one.
+	in.EncC2S = []string{"aes256-gcm@openssh.com", "aes256-ctr"}
+	want(t, gradeServer(&probeResult{banner: "SSH-2.0-x", init: in}, 2), "mac", gFail)
+
+	// A non-empty MAC list is still graded even with AEAD-only ciphers (documented choice).
+	in.EncC2S = []string{"aes256-gcm@openssh.com"}
+	in.MacC2S = []string{"hmac-sha2-256"}
+	want(t, gradeServer(&probeResult{banner: "SSH-2.0-x", init: in}, 2), "mac", gFail)
 }
 
 func TestGradeSSHv1Banner(t *testing.T) {
@@ -78,6 +132,7 @@ func TestGradeCipherAndMAC(t *testing.T) {
 func TestKexClassification(t *testing.T) {
 	for k, pq := range map[string]bool{
 		"mlkem768x25519-sha256": true, "sntrup761x25519-sha512@openssh.com": true, "mlkem1024nistp384-sha384": true,
+		"mlkem1024-sha384": true, "mlkem512-sha256": true, "sntrup761x25519-sha512": true,
 		"curve25519-sha256": false, "ecdh-sha2-nistp384": false, "diffie-hellman-group16-sha512": false,
 	} {
 		if isPQKex(k) != pq {

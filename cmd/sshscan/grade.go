@@ -8,6 +8,7 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -78,9 +79,10 @@ func cleanKex(kex []string) []string {
 }
 
 // isPQKex reports whether a key exchange method is post-quantum or hybrid.
-// Names follow draft-ietf-sshm-mlkem-hybrid-kex (mlkem768x25519-sha256,
-// mlkem768nistp256-sha256, mlkem1024nistp384-sha384) and OpenSSH's
-// sntrup761x25519-sha512[@openssh.com].
+// Names follow RFC 10042 (mlkem768x25519-sha256, mlkem768nistp256-sha256,
+// mlkem1024nistp384-sha384), draft-harrison-sshm-mlkem (pure mlkem512-sha256,
+// mlkem768-sha256, mlkem1024-sha384) and RFC 9941
+// (sntrup761x25519-sha512[@openssh.com]).
 func isPQKex(k string) bool {
 	return strings.HasPrefix(k, "mlkem") || strings.HasPrefix(k, "sntrup") || strings.HasPrefix(k, "kyber")
 }
@@ -111,9 +113,48 @@ type hostKeyInfo struct {
 	rsaBits int // for rsa-sha2-* / ssh-rsa: 0 = unknown
 }
 
+// mldsaRE matches the ML-DSA parameter set in a host key name, and the
+// classical half of a composite: ssh-mldsa-87 (draft-sfluhrer-ssh-mldsa,
+// golang.org/x/crypto/ssh), ssh-mldsa87-p384 and ssh-mldsa44-ed25519
+// (draft-ietf-sshm-composite-sigs, OpenSSH 10.6), and the older ssh-mldsa87 /
+// ml-dsa-87 spellings.
+var mldsaRE = regexp.MustCompile(`ml-?dsa-?(44|65|87)(?:-([a-z0-9]+))?$`)
+
+// parseMLDSA returns the ML-DSA parameter set (44, 65 or 87) of a host key
+// name with its certificate and @domain suffixes removed, and the classical
+// partner of a composite ("p384", "ed25519"), or "" for pure ML-DSA.
+// ok is false if the name is not ML-DSA.
+func parseMLDSA(base string) (level, partner string, ok bool) {
+	m := mldsaRE.FindStringSubmatch(base)
+	if m == nil {
+		return "", "", false
+	}
+	return m[1], m[2], true
+}
+
+// hostKeyBase strips the domain and certificate suffixes from a host key
+// algorithm: ecdsa-sha2-nistp384-cert-v01@openssh.com, ssh-mldsa-87-cert-v01@golang.org
+// and ssh-mldsa87-p384-cert all reduce to the plain key algorithm.
+func hostKeyBase(alg string) string {
+	base, _, _ := strings.Cut(alg, "@")
+	base = strings.TrimSuffix(base, "-cert-v01")
+	return strings.TrimSuffix(base, "-cert")
+}
+
 // gradeHostKey grades one advertised host key algorithm.
 func gradeHostKey(alg string, rsaBits int, p profile) (grade, string) {
-	base := strings.TrimSuffix(alg, "-cert-v01@openssh.com")
+	base := hostKeyBase(alg)
+	if level, partner, ok := parseMLDSA(base); ok {
+		switch {
+		case level != "87":
+			return gFail, alg + " (post-quantum ML-DSA-" + level + "; only ML-DSA-87 approved)"
+		case p == 1:
+			return gWarn, alg + " (post-quantum; outside CNSA 1.0)"
+		case partner != "":
+			return gWarn, alg + " (composite ML-DSA-87 + " + partner + "; the CNSA 2.0 SSH profile lists only ssh-mldsa-87)"
+		}
+		return gPass, alg
+	}
 	classical := func(g grade, note string) (grade, string) {
 		if p == 2 && g == gPass {
 			return gWarn, note + " (classical; CNSA 2.0 requires ML-DSA-87)"
@@ -121,13 +162,6 @@ func gradeHostKey(alg string, rsaBits int, p profile) (grade, string) {
 		return g, note
 	}
 	switch {
-	case strings.Contains(base, "mldsa87") || strings.Contains(base, "ml-dsa-87"):
-		if p == 1 {
-			return gWarn, alg + " (post-quantum; outside CNSA 1.0)"
-		}
-		return gPass, alg
-	case strings.Contains(base, "mldsa") || strings.Contains(base, "ml-dsa"):
-		return gFail, alg + " (only ML-DSA-87 approved)"
 	case base == "ecdsa-sha2-nistp384" || base == "x509v3-ecdsa-sha2-nistp384":
 		return classical(gPass, alg)
 	case base == "ecdsa-sha2-nistp521" || base == "x509v3-ecdsa-sha2-nistp521":
@@ -159,8 +193,26 @@ func gradeHostKey(alg string, rsaBits int, p profile) (grade, string) {
 	return gFail, alg + " (unrecognized)"
 }
 
-var approvedCiphers = map[string]bool{"aes256-gcm@openssh.com": true, "aes256-ctr": true}
-var approvedMACs = map[string]bool{"hmac-sha2-512": true, "hmac-sha2-512-etm@openssh.com": true}
+// AEAD_AES_256_GCM is the RFC 5647 name, which appears in both the cipher and
+// the MAC list; the CNSA 2.0 SSH profile (draft-becker-cnsa2-ssh-profile)
+// allows it alongside aes256-gcm@openssh.com.
+var approvedCiphers = map[string]bool{"aes256-gcm@openssh.com": true, "aes256-ctr": true, "AEAD_AES_256_GCM": true}
+var approvedMACs = map[string]bool{"hmac-sha2-512": true, "hmac-sha2-512-etm@openssh.com": true, "AEAD_AES_256_GCM": true}
+
+// isAEAD reports whether a cipher authenticates its own data, so that no MAC
+// is negotiated with it.
+func isAEAD(c string) bool {
+	return strings.HasPrefix(c, "AEAD_") || strings.Contains(c, "-gcm@") || strings.HasPrefix(c, "chacha20-poly1305")
+}
+
+func allAEAD(ciphers []string) bool {
+	for _, c := range ciphers {
+		if !isAEAD(c) {
+			return false
+		}
+	}
+	return len(ciphers) > 0
+}
 
 func union(a, b []string) []string {
 	seen := map[string]bool{}
@@ -311,8 +363,13 @@ func gradeServer(res *probeResult, p profile) *report {
 		r.add("hostkey", worst, "%s", note)
 	}
 
-	gradeAlgSet(r, "cipher", union(in.EncC2S, in.EncS2C), approvedCiphers, "cipher")
-	gradeAlgSet(r, "mac", union(in.MacC2S, in.MacS2C), approvedMACs, "MAC")
+	ciphers, macs := union(in.EncC2S, in.EncS2C), union(in.MacC2S, in.MacS2C)
+	gradeAlgSet(r, "cipher", ciphers, approvedCiphers, "cipher")
+	if len(macs) == 0 && allAEAD(ciphers) {
+		r.add("mac", gPass, "no MACs advertised; every cipher is AEAD")
+	} else {
+		gradeAlgSet(r, "mac", macs, approvedMACs, "MAC")
+	}
 	return r
 }
 
