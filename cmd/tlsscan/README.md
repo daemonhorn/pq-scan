@@ -22,11 +22,13 @@ make                            # builds bin/tlsscan and bin/sshscan
 bin/tlsscan                     # scans ./scan-hosts
 bin/tlsscan --verbose           # multi-line detail per host
 bin/tlsscan -f hosts.txt -CAfile ca.pem -c 100 -t 5s
+bin/tlsscan -ip 192.0.2.10,198.51.100.0/28,2001:db8::/124   # addresses instead of a file
 ```
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `-f` | `scan-hosts` | hosts file, one `host` or `host:port` per line; `#` comments allowed |
+| `-ip` | none | comma-separated IPv4/IPv6 addresses and CIDR prefixes to scan on port 443, instead of `-f` (mutually exclusive). See below |
 | `-CAfile` | OS trust store | PEM bundle of trusted roots; **replaces** the OS store |
 | `-c` | 50 | concurrent scans |
 | `-t` | 10s | timeout per handshake |
@@ -40,6 +42,31 @@ bin/tlsscan -f hosts.txt -CAfile ca.pem -c 100 -t 5s
 | `--cnsa-v2` | off | grade each host against NSA CNSA 2.0 (see below); may be combined with `--cnsa-v1` |
 
 Output is in input order.
+
+### Trust store
+
+Without `-CAfile`, chains are verified against the OS trust store:
+
+| OS | Verified by |
+|---|---|
+| Windows | the Windows certificate store, via the CryptoAPI chain engine (`CertGetCertificateChain`) |
+| macOS | the system keychain, via `SecTrustEvaluateWithError` |
+| Linux, FreeBSD | Go's own verifier, using the system CA bundle (e.g. `/etc/ssl/certs/ca-certificates.crt`, `/usr/local/share/certs/ca-root-nss.crt`); `SSL_CERT_FILE` / `SSL_CERT_DIR` override it. If no bundle is found, tlsscan exits and asks for `-CAfile` |
+
+The Windows and macOS verifiers can fetch missing intermediates (AIA) and pick up root updates, so a server
+with an incomplete chain may show `CERT=ok` there but `CERT=INVALID (untrusted issuer)` on Linux or FreeBSD.
+For results that match across platforms, pass the same `-CAfile` everywhere (for example Mozilla's bundle
+from <https://curl.se/ca/cacert.pem>). With `-CAfile`, every platform uses Go's own verifier and only those roots.
+
+### Address lists: `-ip`
+
+`-ip` scans addresses instead of the hosts file. Each comma-separated item is an IPv4 or IPv6 address or a
+CIDR prefix, always on port 443. Prefixes expand to every address in them, except that IPv4 prefixes shorter
+than /31 skip the network and broadcast addresses. Host bits are ignored (`10.0.0.7/24` scans `10.0.0.0/24`),
+duplicates are dropped, and at most 65536 addresses (an IPv4 /16 or IPv6 /112) are allowed.
+
+No SNI is sent to an IP address, and the certificate is checked against the address, so most public servers
+report `CERT=INVALID (hostname mismatch)`. `--ech` reports nothing for IP targets because there is no DNS name to look up.
 
 ### IP family: `-4`, `-6`, `--dual-stack`
 

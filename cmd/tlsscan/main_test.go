@@ -159,6 +159,23 @@ func TestParseHosts(t *testing.T) {
 	}
 }
 
+func TestLoadRootsSystem(t *testing.T) {
+	// The OS store must load without -CAfile; on Windows and macOS Go's
+	// system pool reports no Subjects, which used to be mistaken for empty.
+	roots, err := loadRoots("")
+	if err != nil {
+		t.Fatalf("loadRoots(\"\"): %v", err)
+	}
+	if roots != nil {
+		t.Fatal("loadRoots(\"\") should return nil roots (use the OS verifier)")
+	}
+	for goos, want := range map[string]bool{"windows": true, "darwin": true, "ios": true, "linux": false, "freebsd": false} {
+		if got := platformVerifier(goos); got != want {
+			t.Errorf("platformVerifier(%q) = %v, want %v", goos, got, want)
+		}
+	}
+}
+
 func TestLoadRootsBadFile(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "bad.pem")
 	os.WriteFile(p, []byte("not pem"), 0o644)

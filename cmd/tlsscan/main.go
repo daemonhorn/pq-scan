@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -156,13 +157,26 @@ func parseHosts(f *os.File) ([]target, error) {
 	return out, sc.Err()
 }
 
+// platformVerifier reports whether Go verifies chains with the OS's own
+// verifier when VerifyOptions.Roots is nil: the Windows certificate store
+// (CertGetCertificateChain) or the macOS/iOS keychain (SecTrustEvaluate).
+// There the system pool is a placeholder with no Subjects, so it cannot be
+// checked for emptiness.
+func platformVerifier(goos string) bool {
+	return goos == "windows" || goos == "darwin" || goos == "ios"
+}
+
+// loadRoots returns the roots to verify against: the -CAfile bundle, or nil
+// for the OS trust store.
 func loadRoots(caFile string) (*x509.CertPool, error) {
 	if caFile == "" {
 		pool, err := x509.SystemCertPool()
 		if err != nil {
 			return nil, fmt.Errorf("loading OS certificate store: %w", err)
 		}
-		if len(pool.Subjects()) == 0 { //nolint:staticcheck // only used as an emptiness check
+		// On Unix, Go reads the roots from files and an empty pool means a
+		// missing CA bundle (e.g. no ca-certificates package).
+		if !platformVerifier(runtime.GOOS) && len(pool.Subjects()) == 0 { //nolint:staticcheck // only used as an emptiness check
 			return nil, errors.New("OS certificate store is empty; use -CAfile to supply roots")
 		}
 		return nil, nil // nil Roots => Go uses the OS store
@@ -181,6 +195,7 @@ func loadRoots(caFile string) (*x509.CertPool, error) {
 func main() {
 	var (
 		hostsFile = flag.String("f", "scan-hosts", "file with hosts to scan, one per line")
+		ipList    = flag.String("ip", "", "comma-separated IPv4/IPv6 addresses and CIDR prefixes to scan on port 443, instead of -f")
 		caFile    = flag.String("CAfile", "", "PEM bundle of trusted CA certificates (default: OS trust store)")
 		conc      = flag.Int("c", 50, "number of concurrent scans")
 		timeout   = flag.Duration("t", 10*time.Second, "timeout per handshake")
@@ -194,7 +209,7 @@ func main() {
 		cnsa2     = flag.Bool("cnsa-v2", false, "grade each host against NSA CNSA 2.0 (PP-26-4956); adds ~7 probes per host")
 	)
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: %s [-4|-6|--dual-stack] [--verbose] [--json] [--ech] [--cnsa-v1] [--cnsa-v2] [-f scan-hosts] [-CAfile ca.pem] [-c N] [-t 10s]\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "usage: %s [-4|-6|--dual-stack] [--verbose] [--json] [--ech] [--cnsa-v1] [--cnsa-v2] [-f scan-hosts | -ip addr,cidr,...] [-CAfile ca.pem] [-c N] [-t 10s]\n", os.Args[0])
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -204,13 +219,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(2)
 	}
-	f, err := os.Open(*hostsFile)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(2)
-	}
-	targets, err := parseHosts(f)
-	f.Close()
+	targets, err := loadTargets(*hostsFile, *ipList, "443")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(2)

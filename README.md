@@ -10,7 +10,7 @@ CNSA 1.0 / CNSA 2.0 algorithm tables from *Immediate Actions to Push Toward Post
 | [`sshscan`](cmd/sshscan/README.md) | SSH servers | PQ key exchange support, CNSA 1.0/2.0 grade of key exchange, host keys, ciphers and MACs |
 
 Both read a host list, scan concurrently, print **one line per host** (more with `--verbose`, JSON Lines
-with `--json`), and share the options `-f`, `-c`, `-t`, `-4`, `-6`, `--dual-stack`, `--cnsa-v1`, `--cnsa-v2`.
+with `--json`), and share the options `-f`, `-ip` (addresses and CIDR prefixes instead of a hosts file), `-c`, `-t`, `-4`, `-6`, `--dual-stack`, `--cnsa-v1`, `--cnsa-v2`.
 
 ```
 $ bin/tlsscan --cnsa-v2
@@ -26,6 +26,9 @@ github.com:22        eb0202c0  PQ=yes (mlkem768x25519-sha256)  CNSA1=FAIL[kexwea
 make          # bin/tlsscan and bin/sshscan
 make test
 ```
+
+See [`Makefile.md`](Makefile.md) for per-platform instructions (Windows 11, FreeBSD, Debian, Ubuntu, Rocky Linux,
+macOS) and cross-compiling.
 
 Run from the repository root so the default host lists are found: `scan-hosts` (the Tranco top 1000,
 pruned to 734 reachable hosts; the 266 removed are in `scan-hosts.removed`) and `ssh-hosts` (a few public Git SSH endpoints).

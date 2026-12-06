@@ -16,6 +16,7 @@ import (
 func main() {
 	var (
 		hostsFile = flag.String("f", "ssh-hosts", "file with hosts to scan, one per line (host[:port], default port 22)")
+		ipList    = flag.String("ip", "", "comma-separated IPv4/IPv6 addresses and CIDR prefixes to scan on port 22, instead of -f")
 		conc      = flag.Int("c", 50, "number of concurrent scans")
 		timeout   = flag.Duration("t", 10*time.Second, "timeout per connection")
 		only4     = flag.Bool("4", false, "force IPv4 for all connections")
@@ -27,7 +28,7 @@ func main() {
 		cnsa2     = flag.Bool("cnsa-v2", false, "grade each server against NSA CNSA 2.0 (PP-26-4956)")
 	)
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: %s [-4|-6|--dual-stack] [--verbose] [--json] [--cnsa-v1] [--cnsa-v2] [-f ssh-hosts] [-c N] [-t 10s]\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "usage: %s [-4|-6|--dual-stack] [--verbose] [--json] [--cnsa-v1] [--cnsa-v2] [-f ssh-hosts | -ip addr,cidr,...] [-c N] [-t 10s]\n", os.Args[0])
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -37,13 +38,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(2)
 	}
-	f, err := os.Open(*hostsFile)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(2)
-	}
-	targets, err := parseHosts(f)
-	f.Close()
+	targets, err := loadTargets(*hostsFile, *ipList, "22")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(2)

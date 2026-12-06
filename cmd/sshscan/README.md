@@ -9,9 +9,12 @@ bin/sshscan                          # scans ./ssh-hosts
 bin/sshscan --cnsa-v1 --cnsa-v2      # add CNSA grades
 bin/sshscan --verbose -f hosts.txt   # every advertised algorithm, per-check notes
 bin/sshscan --json --dual-stack      # JSON Lines, one record per host per IP family
+bin/sshscan -ip 192.0.2.0/24,2001:db8::22   # addresses instead of a file
 ```
 
-Options: `-f` hosts file (`host[:port]`, default port 22), `-c` concurrency (50), `-t` timeout (10s),
+Options: `-f` hosts file (`host[:port]`, default port 22), `-ip` comma-separated IPv4/IPv6 addresses and CIDR
+prefixes to scan on port 22 instead of `-f` (mutually exclusive; same expansion rules and 65536-address cap as
+`tlsscan -ip`), `-c` concurrency (50), `-t` timeout (10s),
 `-4`, `-6`, `--dual-stack` (same semantics as `tlsscan`; default lets the OS choose), `--verbose`, `--json`,
 `--cnsa-v1`, `--cnsa-v2`.
 
