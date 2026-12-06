@@ -26,6 +26,9 @@ type jsonResult struct {
 type jsonPQ struct {
 	Supported bool   `json:"supported"`
 	Group     string `json:"group,omitempty"` // group the server selected
+	// HelloRetryOnly: the group was learned from a HelloRetryRequest because
+	// Go cannot complete a handshake with it (e.g. MLKEM768, MLKEM1024X448).
+	HelloRetryOnly bool `json:"hello_retry_only,omitempty"`
 }
 
 type jsonCert struct {
@@ -73,6 +76,7 @@ func (r result) toJSON() jsonResult {
 	j.PQ = &jsonPQ{Supported: r.pq}
 	if r.pq {
 		j.PQ.Group = groupName(r.pqGroup)
+		j.PQ.HelloRetryOnly = r.pqHRR
 	}
 	if len(r.certChain) > 0 {
 		j.Cert = certJSON(r.certChain[0], r)

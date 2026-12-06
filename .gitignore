@@ -2,3 +2,4 @@
 /sshscan
 /bin/
 *.out
+.claude/settings.json

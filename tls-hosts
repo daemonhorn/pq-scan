@@ -1,7 +1,7 @@
 # Top 1000 sites from the Tranco list (https://tranco-list.eu), fetched 2026-12-02.
 # One host per line; optional :port (default 443). Lines starting with # are ignored.
 # Pruned 2026-12-02: removed 266 of 1000 hosts that never completed a TCP connection
-# over IPv4 or IPv6 in 3 runs (no DNS record, timeouts, refusals). See scan-hosts.removed for the list.
+# over IPv4 or IPv6 in 3 runs (no DNS record, timeouts, refusals). See tls-hosts.removed for the list.
 # Hosts that connect but reset or send a TLS alert are kept: they are reachable.
 google.com
 cloudflare.com

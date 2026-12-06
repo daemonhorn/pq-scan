@@ -111,7 +111,7 @@ func (s *scanner) gradeCNSA(ctx context.Context, t target, r *result, p profile)
 	rep := &cnsaReport{profile: p}
 	s.cnsaVersion(ctx, t, r, rep)
 	s.cnsaKex(ctx, t, r, rep)
-	s.cnsaGroups(ctx, t, rep)
+	s.cnsaGroups(ctx, t, r, rep)
 	s.cnsaSuite(ctx, t, r, rep)
 	cnsaCert(r, rep)
 	return rep
@@ -154,15 +154,26 @@ func (s *scanner) cnsaKex(ctx context.Context, t target, r *result, rep *cnsaRep
 		return
 	}
 
-	// CNSA 2.0: ML-KEM-1024 (pure or hybrid).
+	// CNSA 2.0: ML-KEM-1024 (pure or hybrid with P-384).
 	p := s.handshake(ctx, t, hello{groups: cnsa2Groups})
+	if !p.ok() && !inconclusive(p.err) && r.version == tls.VersionTLS13 {
+		// ML-KEM-1024 paired with X448, which Go cannot offer.
+		switch x := s.probeGroups(ctx, t, []tls.CurveID{groupMLKEM1024X448}); {
+		case x.accepted:
+			rep.add("kex", gWarn, "ML-KEM-1024 only via MLKEM1024X448; X448 is not a CNSA algorithm")
+			return
+		case x.err != nil && inconclusive(x.err) && r.pq && r.pqGroup == groupMLKEM1024X448:
+			rep.add("kex", gWarn, "MLKEM1024X448 probe inconclusive: %s", shortErr(x.err))
+			return
+		}
+	}
 	switch {
 	case p.ok():
 		rep.add("kex", gPass, "ML-KEM-1024 key exchange accepted (%s)", groupName(p.state.CurveID))
 	case inconclusive(p.err):
 		rep.add("kex", gWarn, "ML-KEM-1024 probe inconclusive: %s", shortErr(p.err))
 	case r.pq:
-		rep.add("kex", gFail, "PQ via %s only (ML-KEM-768); CNSA 2.0 requires ML-KEM-1024", groupName(r.pqGroup))
+		rep.add("kex", gFail, "PQ via %s only (%s); CNSA 2.0 requires ML-KEM-1024", groupName(r.pqGroup), mlkemLevel(r.pqGroup))
 	default:
 		if q := s.handshake(ctx, t, hello{groups: cnsa1Groups}); q.ok() {
 			rep.add("kex", gFail, "classical %s only; CNSA 2.0 requires ML-KEM-1024", groupName(q.state.CurveID))
@@ -172,7 +183,7 @@ func (s *scanner) cnsaKex(ctx context.Context, t target, r *result, rep *cnsaRep
 	}
 }
 
-func (s *scanner) cnsaGroups(ctx context.Context, t target, rep *cnsaReport) {
+func (s *scanner) cnsaGroups(ctx context.Context, t target, r *result, rep *cnsaReport) {
 	weak, okNote := weakGroupsV1, "X25519 and P-256 rejected (FFDHE not probed)"
 	if rep.profile == cnsa2 {
 		weak, okNote = weakGroupsV2, "only ML-KEM-1024 groups accepted (FFDHE not probed)"
@@ -181,11 +192,31 @@ func (s *scanner) cnsaGroups(ctx context.Context, t target, rep *cnsaReport) {
 	switch {
 	case p.ok():
 		rep.add("groups", gFail, "accepts non-approved group %s; remove it", groupName(p.state.CurveID))
+		return
 	case inconclusive(p.err):
 		rep.add("groups", gWarn, "weak-group probe inconclusive: %s", shortErr(p.err))
-	default:
-		rep.add("groups", gPass, "%s", okNote)
+		return
 	}
+	if rep.profile == cnsa2 && r.version == tls.VersionTLS13 {
+		// The registered PQ groups Go cannot offer, seen via HelloRetryRequest.
+		switch x := s.probeGroups(ctx, t, weakExtraGroupsV2); {
+		case x.accepted:
+			rep.add("groups", gFail, "accepts non-approved group %s; remove it", groupName(x.group))
+			return
+		case x.err != nil && inconclusive(x.err):
+			rep.add("groups", gWarn, "extra-group probe inconclusive: %s", shortErr(x.err))
+			return
+		}
+		switch x := s.probeGroups(ctx, t, []tls.CurveID{groupMLKEM1024X448}); {
+		case x.accepted:
+			rep.add("groups", gWarn, "also accepts MLKEM1024X448; X448 is not a CNSA algorithm")
+			return
+		case x.err != nil && inconclusive(x.err):
+			rep.add("groups", gWarn, "MLKEM1024X448 probe inconclusive: %s", shortErr(x.err))
+			return
+		}
+	}
+	rep.add("groups", gPass, "%s", okNote)
 }
 
 // tls12AES256 are the CNSA 1.0 TLS 1.2 suites (AES-256-GCM, SHA-384, ECDHE).

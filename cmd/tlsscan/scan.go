@@ -54,8 +54,48 @@ var (
 	weakGroupsV2 = []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521, tls.X25519MLKEM768, tls.SecP256r1MLKEM768}
 )
 
+// Registered post-quantum groups Go's crypto/tls cannot offer. groupProbe
+// detects them from the server's HelloRetryRequest. The obsolete Kyber draft
+// groups (0x6399, 0x639A) are deliberately not probed.
+const (
+	groupMLKEM512          tls.CurveID = 0x0200 // draft-ietf-tls-mlkem
+	groupMLKEM768          tls.CurveID = 0x0201 // draft-ietf-tls-mlkem
+	groupSecP256r1MLKEM512 tls.CurveID = 0x11e9 // draft-rosomakho-tls-ecdhe-mlkem512
+	groupMLKEM512X25519    tls.CurveID = 0x11ea // draft-rosomakho-tls-ecdhe-mlkem512
+	groupCurveSM2MLKEM768  tls.CurveID = 0x11ee // draft-yang-tls-hybrid-sm2-mlkem
+	groupMLKEM1024X448     tls.CurveID = 0x11ef // draft-preussmattsson-tls-mlkem1024-x448
+)
+
+var (
+	// extraPQGroups are probed when Go's own PQ offer is rejected.
+	extraPQGroups = []tls.CurveID{groupMLKEM1024X448, groupMLKEM768, groupCurveSM2MLKEM768,
+		groupMLKEM512, groupSecP256r1MLKEM512, groupMLKEM512X25519}
+	// weakExtraGroupsV2 are the extra groups without ML-KEM-1024 (CNSA 2.0 groups check).
+	weakExtraGroupsV2 = []tls.CurveID{groupMLKEM768, groupCurveSM2MLKEM768,
+		groupMLKEM512, groupSecP256r1MLKEM512, groupMLKEM512X25519}
+)
+
+// mlkemLevel names the ML-KEM parameter set inside a PQ group.
+func mlkemLevel(id tls.CurveID) string {
+	switch id {
+	case groupMLKEM512, groupSecP256r1MLKEM512, groupMLKEM512X25519:
+		return "ML-KEM-512"
+	case tls.SecP384r1MLKEM1024, tls.MLKEM1024, groupMLKEM1024X448:
+		return "ML-KEM-1024"
+	}
+	return "ML-KEM-768"
+}
+
+func curveIDs(ids []tls.CurveID) []uint16 {
+	out := make([]uint16, len(ids))
+	for i, id := range ids {
+		out[i] = uint16(id)
+	}
+	return out
+}
+
 func isPQ(id tls.CurveID) bool {
-	for _, g := range allPQGroups {
+	for _, g := range append(allPQGroups, extraPQGroups...) {
 		if g == id {
 			return true
 		}
@@ -81,6 +121,18 @@ func groupName(id tls.CurveID) string {
 		return "SecP384r1MLKEM1024"
 	case tls.MLKEM1024:
 		return "MLKEM1024"
+	case groupMLKEM512:
+		return "MLKEM512"
+	case groupMLKEM768:
+		return "MLKEM768"
+	case groupSecP256r1MLKEM512:
+		return "SecP256r1MLKEM512"
+	case groupMLKEM512X25519:
+		return "MLKEM512X25519"
+	case groupCurveSM2MLKEM768:
+		return "curveSM2MLKEM768"
+	case groupMLKEM1024X448:
+		return "MLKEM1024X448"
 	case 0:
 		return "none"
 	}
@@ -104,18 +156,36 @@ type hello struct {
 	cipherSuites []uint16 // TLS 1.0-1.2 only; TLS 1.3 suites are not configurable in Go
 }
 
+// rawGroupProbe is the outcome of one groupProbe.
+type rawGroupProbe struct {
+	group    tls.CurveID
+	accepted bool
+	err      error
+	took     time.Duration
+}
+
+func (s *scanner) probeGroups(ctx context.Context, t target, groups []tls.CurveID) rawGroupProbe {
+	start := time.Now()
+	g, ok, err := groupProbe(ctx, t, curveIDs(groups), s.timeout)
+	return rawGroupProbe{group: tls.CurveID(g), accepted: ok, err: err, took: time.Since(start)}
+}
+
 // result is everything we learned about one target.
 type result struct {
-	t             target
-	err           error  // set if no handshake succeeded at all
-	addr          string // IP address the scan connected to
-	version       uint16 // negotiated TLS version
-	cipher        string
-	alpn          string
-	pq            bool
-	pqGroup       tls.CurveID
-	pqProbe       probe // handshake offering only post-quantum groups
-	classic       *probe
+	t       target
+	err     error  // set if no handshake succeeded at all
+	addr    string // IP address the scan connected to
+	version uint16 // negotiated TLS version
+	cipher  string
+	alpn    string
+	pq      bool
+	pqGroup tls.CurveID
+	pqProbe probe // handshake offering only post-quantum groups
+	classic *probe
+	// extraProbe is the HelloRetryRequest probe for PQ groups Go cannot
+	// offer; run when the server negotiates TLS 1.3 but rejects pqProbe.
+	extraProbe    *rawGroupProbe
+	pqHRR         bool  // pqGroup was learned from a HelloRetryRequest, not a handshake
 	certErr       error // nil = chain verified
 	certChain     []*x509.Certificate
 	verifiedChain []*x509.Certificate // set when certErr == nil
@@ -194,6 +264,15 @@ func (s *scanner) scan(ctx context.Context, t target) result {
 	r.alpn = st.NegotiatedProtocol
 	r.certChain = st.PeerCertificates
 	r.certErr, r.verifiedChain = s.verify(t, st.PeerCertificates)
+
+	// Probe 3: PQ groups Go cannot offer. Only a TLS 1.3 server can select one.
+	if !r.pq && st.Version == tls.VersionTLS13 {
+		p := s.probeGroups(ctx, t, extraPQGroups)
+		r.extraProbe = &p
+		if p.accepted {
+			r.pq, r.pqGroup, r.pqHRR = true, p.group, true
+		}
+	}
 
 	if s.ech {
 		r.ech = s.probeECH(ctx, t)

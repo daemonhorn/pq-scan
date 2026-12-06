@@ -1,11 +1,13 @@
 # tlsscan
 
-Part of [pq-scan](../../README.md). Run from the repository root so the default `scan-hosts` is found.
+Part of [pq-scan](../../README.md). Run from the repository root so the default `tls-hosts` is found.
 
 Scans hosts and reports, one line per host:
 
 - the **TLS version** the server negotiates
-- whether it supports **post-quantum key exchange**, and which group it selects (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, `MLKEM1024`)
+- whether it supports **post-quantum key exchange**, and which group it selects (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, `MLKEM1024`;
+  also `MLKEM512`, `MLKEM768`, `SecP256r1MLKEM512`, `MLKEM512X25519`, `curveSM2MLKEM768`, `MLKEM1024X448`, which Go cannot
+  negotiate and are detected from a HelloRetryRequest)
 - whether its **certificate chain verifies** against the OS trust store (or a `-CAfile` bundle)
 
 ```
@@ -19,16 +21,16 @@ nonexistent.example:443          ERROR dial tcp: lookup nonexistent.example: no 
 
 ```
 make                            # builds bin/tlsscan and bin/sshscan
-bin/tlsscan                     # scans ./scan-hosts
+bin/tlsscan                     # scans ./tls-hosts
 bin/tlsscan --verbose           # multi-line detail per host
 bin/tlsscan -f hosts.txt -CAfile ca.pem -c 100 -t 5s
-bin/tlsscan -ip 192.0.2.10,198.51.100.0/28,2001:db8::/124   # addresses instead of a file
+bin/tlsscan -target example.com,192.0.2.10,198.51.100.0/28,2001:db8::/124   # instead of a file
 ```
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-f` | `scan-hosts` | hosts file, one `host` or `host:port` per line; `#` comments allowed |
-| `-ip` | none | comma-separated IPv4/IPv6 addresses and CIDR prefixes to scan on port 443, instead of `-f` (mutually exclusive). See below |
+| `-f` | `tls-hosts` | hosts file, one `host` or `host:port` per line; `#` comments allowed |
+| `-target` | none | comma-separated hostnames, IPv4/IPv6 addresses (each optionally `:port`) and CIDR prefixes to scan (default port 443), instead of `-f` (mutually exclusive). See below |
 | `-CAfile` | OS trust store | PEM bundle of trusted roots; **replaces** the OS store |
 | `-c` | 50 | concurrent scans |
 | `-t` | 10s | timeout per handshake |
@@ -58,12 +60,15 @@ with an incomplete chain may show `CERT=ok` there but `CERT=INVALID (untrusted i
 For results that match across platforms, pass the same `-CAfile` everywhere (for example Mozilla's bundle
 from <https://curl.se/ca/cacert.pem>). With `-CAfile`, every platform uses Go's own verifier and only those roots.
 
-### Address lists: `-ip`
+### Target lists: `-target`
 
-`-ip` scans addresses instead of the hosts file. Each comma-separated item is an IPv4 or IPv6 address or a
-CIDR prefix, always on port 443. Prefixes expand to every address in them, except that IPv4 prefixes shorter
-than /31 skip the network and broadcast addresses. Host bits are ignored (`10.0.0.7/24` scans `10.0.0.0/24`),
-duplicates are dropped, and at most 65536 addresses (an IPv4 /16 or IPv6 /112) are allowed.
+`-target` scans the named targets instead of the hosts file. Each comma-separated item is a hostname, an IPv4 or
+IPv6 address, or a CIDR prefix. Hostnames and addresses may carry a port (`example.com:8443`, `192.0.2.1:8443`,
+`[2001:db8::1]:8443`); otherwise, and for every address in a prefix, port 443 is used. Prefixes expand to every
+address in them, except that IPv4 prefixes shorter than /31 skip the network and broadcast addresses. Host bits
+are ignored (`10.0.0.7/24` scans `10.0.0.0/24`) and duplicates (including overlapping prefixes) are dropped.
+IPv4 prefixes are limited to a /16. IPv6 prefixes are not limited: a /48 works, and its addresses are generated
+as the scan goes, so memory stays flat, but a /48 holds 2^80 addresses and will not finish; stop it with Ctrl-C.
 
 No SNI is sent to an IP address, and the certificate is checked against the address, so most public servers
 report `CERT=INVALID (hostname mismatch)`. `--ech` reports nothing for IP targets because there is no DNS name to look up.
@@ -111,14 +116,20 @@ Certificate trust is not checked in the ECH handshake; `CERT=` covers that.
 `bin/tlsscan --json --cnsa-v2 | jq -c 'select(.cnsa_v2.overall=="FAIL") | .host'`
 
 Fields: `host`, `port`, `error` (only when no handshake succeeded), `tls_version`, `cipher_suite`, `alpn`,
-`pq{supported,group}`, `ech{status,advertised,enabled,public_name,configs[],retry_configs_offered,error}` (with `--ech`), `cert{valid,error,subject,issuer,not_before,not_after,key_algorithm,signature_algorithm,san_count,chain_sent,verified_chain_length}`
+`pq{supported,group,hello_retry_only}`, `ech{status,advertised,enabled,public_name,configs[],retry_configs_offered,error}` (with `--ech`), `cert{valid,error,subject,issuer,not_before,not_after,key_algorithm,signature_algorithm,san_count,chain_sent,verified_chain_length}`
 and, with `--cnsa-v1` / `--cnsa-v2`, `cnsa_v1` / `cnsa_v2` `{overall,checks[{name,grade,note}]}`. Inapplicable fields are omitted.
 
 ## How it works
 
 1. **PQ probe:** handshake offering *only* post-quantum groups. In TLS 1.3 a successful handshake means the server selected one; `ConnectionState.CurveID` says which.
 2. If that fails, a second handshake with default groups determines the TLS version.
-3. Handshakes skip Go's built-in verification; the chain and host name are verified afterwards, so a bad certificate never hides the version/PQ result. Each line reports both.
+3. **Group probe:** if the server negotiated TLS 1.3 without PQ, a raw ClientHello offers only the registered PQ
+   groups Go cannot speak (`MLKEM1024X448` `0x11EF`, `MLKEM768` `0x0201`, `curveSM2MLKEM768` `0x11EE`, `MLKEM512` `0x0200`,
+   `SecP256r1MLKEM512` `0x11E9`, `MLKEM512X25519` `0x11EA`) with an empty key_share list. A server that supports one
+   must answer with a HelloRetryRequest naming it (RFC 8446 §4.1.4); that group is reported as `PQ=yes (...)`,
+   with `hello_retry_only` in JSON, though no handshake is completed. The obsolete Kyber draft groups
+   `0x6399`/`0x639A` are not probed.
+4. Handshakes skip Go's built-in verification; the chain and host name are verified afterwards, so a bad certificate never hides the version/PQ result. Each line reports both.
 
 ## `--cnsa-v1` / `--cnsa-v2`: NSA CNSA grading
 
@@ -135,8 +146,8 @@ google.com:443   TLS1.3  PQ=yes (X25519MLKEM768)  CERT=ok  CNSA1=FAIL[ver,kex,gr
 | Check | CNSA 1.0 | CNSA 2.0 |
 |---|---|---|
 | `ver` (§2) | TLS 1.3 or 1.2 passes; accepting TLS 1.0/1.1 fails | only TLS 1.3 passes; TLS 1.2 or accepting 1.0/1.1 fails |
-| `kex` (§2) | ECDH **P-384** accepted passes; P-521 only warns; else fails. PQ not required | **ML-KEM-1024** (`MLKEM1024` / `SecP384r1MLKEM1024`) passes; classical only or ML-KEM-768 only fails |
-| `groups` (§2, §5) | fails if X25519 or P-256 accepted | fails if anything but ML-KEM-1024 groups accepted (incl. classical P-384/P-521, ML-KEM-768 hybrids) |
+| `kex` (§2) | ECDH **P-384** accepted passes; P-521 only warns; else fails. PQ not required | **ML-KEM-1024** (`MLKEM1024` / `SecP384r1MLKEM1024`) passes; `MLKEM1024X448` only warns (X448 is not a CNSA algorithm); classical only or ML-KEM-512/768 only fails |
+| `groups` (§2, §5) | fails if X25519 or P-256 accepted | fails if anything but ML-KEM-1024 groups accepted (incl. classical P-384/P-521, ML-KEM-512/768 pure or hybrid, `curveSM2MLKEM768`); warns if `MLKEM1024X448` is also accepted |
 | `suite` (App.) | only AES-256-GCM-SHA384 passes; AES-128/ChaCha20 also enabled warns; no AES-256 fails | same |
 | `cert` (§3, §4, App.) | whole chain: RSA >= 3072 or ECDSA P-384 with SHA-384 passes; RSA-2048, P-521 or SHA-512 warns; P-256, Ed25519, DSA, SHA-256 fail; ML-DSA-87 and composite ML-DSA-87 warn (outside CNSA 1.0) | **ML-DSA-87** passes; composite ML-DSA-87 (e.g. `MLDSA87-ECDSA-P384-SHA512`) and classical RSA >= 3072 / P-384 / P-521 with SHA-384/512 warn (CNSA 2.0 specifies ML-DSA-87 alone); weaker fails |
 
@@ -153,10 +164,15 @@ Composite ML-DSA (RFC 10073) and SLH-DSA (RFC 9909) keys and signatures are not 
 profiles (it is in neither CNSA suite). A leaf with one of these keys cannot complete a Go handshake, so in practice
 they are graded when they appear as an intermediate or root.
 
-The `groups` check only sees groups Go can offer: X25519, P-256/384/521, X25519MLKEM768, SecP256r1MLKEM768,
-SecP384r1MLKEM1024 and MLKEM1024. Other registered groups (pure MLKEM512/MLKEM768 `0x0200`/`0x0201`,
-SecP256r1MLKEM512 `0x11E9`, MLKEM512X25519 `0x11EA`, curveSM2MLKEM768 `0x11EE`, MLKEM1024X448 `0x11EF`, and the
-obsolete Kyber drafts `0x6399`/`0x639A`) are not probed, so a server that accepts only those reports `PQ=no`.
+Groups Go cannot offer are checked with the HelloRetryRequest group probe (see How it works): under CNSA 2.0
+the `kex` check falls back to it for `MLKEM1024X448`, and the `groups` check uses it for the non-ML-KEM-1024
+groups and then `MLKEM1024X448`. These probes run only for TLS 1.3 servers, and only when the earlier probes
+did not already decide the check. The obsolete Kyber draft groups `0x6399`/`0x639A` are not probed.
+
+Composite ML-DSA-87 grades WARN, not PASS, under CNSA 2.0: the CNSA 2.0 TLS, SSH and PKIX profiles
+(draft-becker-cnsa2-tls-profile, draft-becker-cnsa2-ssh-profile, draft-jenkins-cnsa2-pkix-profile) allow only pure
+ML-DSA-87 (`id-ml-dsa-87`) and forbid other signature algorithms. NIST IR 8547 accepts dual signatures when one
+component is approved, so a composite is quantum-resistant, but it is not profile-compliant.
 
 TLS 1.3 cipher suites cannot be restricted in Go's `crypto/tls`, so the `suite` check sends its own
 minimal ClientHello (`cmd/tlsscan/rawprobe.go`) and reads the suite from the plaintext ServerHello.
@@ -165,7 +181,7 @@ minimal ClientHello (`cmd/tlsscan/rawprobe.go`) and reads the suite from the pla
 
 - "PQ" means a post-quantum key exchange group. The `CERT` check does not require PQ certificates; `--cnsa-v1` and `--cnsa-v2` recognize ML-DSA, composite ML-DSA and SLH-DSA certificates.
 - A server reporting `PQ=no` may still support PQ under another SNI/port, or only through a group tlsscan does not probe (see the `groups` note above).
-- `scan-hosts` is a snapshot of the [Tranco](https://tranco-list.eu) top 1000 (2026-12-02), pruned to the **734** hosts that accept TCP connections. Tranco ranks domains by traffic, so the raw list includes infrastructure/CDN domains with no HTTPS site (`akamai.net`, `root-servers.net`...); the 266 that never connected over IPv4 or IPv6 in three runs are listed in `scan-hosts.removed` (original rank order) so they can be restored. Hosts that connect but then reset or send a TLS alert are kept, since the server is reachable. A few kept hosts still time out intermittently.
+- `tls-hosts` is a snapshot of the [Tranco](https://tranco-list.eu) top 1000 (2026-12-02), pruned to the **734** hosts that accept TCP connections. Tranco ranks domains by traffic, so the raw list includes infrastructure/CDN domains with no HTTPS site (`akamai.net`, `root-servers.net`...); the 266 that never connected over IPv4 or IPv6 in three runs are listed in `tls-hosts.removed` (original rank order) so they can be restored. Hosts that connect but then reset or send a TLS alert are kept, since the server is reachable. A few kept hosts still time out intermittently.
 - **Toolchain:** `go.mod` pins `go 1.27.4`, the release that adds the ML-KEM-1024 groups, the `CurveID` result and ML-DSA certificate parsing in `crypto/tls`/`crypto/x509`. With the default `GOTOOLCHAIN=auto`, a system Go that is 1.27.4 or newer is used as is; an older one downloads (checksum-verified) the pinned toolchain. With `GOTOOLCHAIN=local` and an older Go the build fails. Go's `crypto/tls` depends on dozens of std-internal packages, so it is not vendored into the repo.
 
 ## Tests

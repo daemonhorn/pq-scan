@@ -10,7 +10,7 @@ CNSA 1.0 / CNSA 2.0 algorithm tables from *Immediate Actions to Push Toward Post
 | [`sshscan`](cmd/sshscan/README.md) | SSH servers | PQ key exchange support, CNSA 1.0/2.0 grade of key exchange, host keys, ciphers and MACs |
 
 Both read a host list, scan concurrently, print **one line per host** (more with `--verbose`, JSON Lines
-with `--json`), and share the options `-f`, `-ip` (addresses and CIDR prefixes instead of a hosts file), `-c`, `-t`, `-4`, `-6`, `--dual-stack`, `--cnsa-v1`, `--cnsa-v2`.
+with `--json`), and share the options `-f`, `-target` (hostnames, addresses and CIDR prefixes instead of a hosts file), `-c`, `-t`, `-4`, `-6`, `--dual-stack`, `--cnsa-v1`, `--cnsa-v2`.
 
 ```
 $ bin/tlsscan --cnsa-v2
@@ -30,10 +30,10 @@ make test
 See [`Makefile.md`](Makefile.md) for per-platform instructions (Windows 11, FreeBSD, Debian, Ubuntu, Rocky Linux,
 macOS) and cross-compiling.
 
-Run from the repository root so the default host lists are found: `scan-hosts` (the Tranco top 1000,
-pruned to 734 reachable hosts; the 266 removed are in `scan-hosts.removed`) and `ssh-hosts` (a few public Git SSH endpoints).
+Run from the repository root so the default host lists are found: `tls-hosts` (the Tranco top 1000,
+pruned to 734 reachable hosts; the 266 removed are in `tls-hosts.removed`) and `ssh-hosts` (a few public Git SSH endpoints).
 
-The end of `scan-hosts` has two reference hosts that are not from Tranco: `test.openquantumsafe.org` and
+The end of `tls-hosts` has two reference hosts that are not from Tranco: `test.openquantumsafe.org` and
 `kms-fips.us-east-1.amazonaws.com`. As of 2026-12-03 they were the closest public endpoints found to CNSA 2.0:
 both accept ML-KEM-1024 (`SecP384r1MLKEM1024`) and negotiate TLS 1.3. Both still grade `CNSA2=FAIL[groups,cert]`:
 they also accept `X25519MLKEM768`, and their certificates are ECDSA P-256 and RSA-2048, not ML-DSA-87.
@@ -59,7 +59,7 @@ observable from a remote scan and are out of scope.
 ```
 cmd/tlsscan/   TLS scanner
 cmd/sshscan/   SSH scanner
-scan-hosts     default TLS host list (+ scan-hosts.removed)
+tls-hosts      default TLS host list (+ tls-hosts.removed)
 ssh-hosts      default SSH host list
 vendor/        vendored dependency
 ```

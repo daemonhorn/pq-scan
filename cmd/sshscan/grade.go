@@ -151,7 +151,7 @@ func gradeHostKey(alg string, rsaBits int, p profile) (grade, string) {
 		case p == 1:
 			return gWarn, alg + " (post-quantum; outside CNSA 1.0)"
 		case partner != "":
-			return gWarn, alg + " (composite ML-DSA-87 + " + partner + "; the CNSA 2.0 SSH profile lists only ssh-mldsa-87)"
+			return gWarn, alg + " (composite ML-DSA-87 + " + partner + "; the CNSA 2.0 SSH profile allows only pure ML-DSA-87)"
 		}
 		return gPass, alg
 	}

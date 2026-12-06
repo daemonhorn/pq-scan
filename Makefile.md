@@ -14,7 +14,7 @@ Both tools (`tlsscan`, `sshscan`) are pure Go with no cgo, so every platform nee
 - No network access is needed for dependencies: `golang.org/x/net/dns/dnsmessage` is vendored in `vendor/`.
   The only download is the Go toolchain itself, and only when the system Go is older than 1.27.4.
 
-Run the binaries from the repository root so they find the default host lists (`scan-hosts`, `ssh-hosts`),
+Run the binaries from the repository root so they find the default host lists (`tls-hosts`, `ssh-hosts`),
 or pass `-f <file>`.
 
 ## Make targets

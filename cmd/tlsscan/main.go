@@ -16,7 +16,6 @@ import (
 	"os"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -96,11 +95,22 @@ func (r result) verbose() string {
 	if r.alpn != "" {
 		fmt.Fprintf(&b, "    alpn:          %s\n", r.alpn)
 	}
-	if r.pq {
+	if r.pq && !r.pqHRR {
 		fmt.Fprintf(&b, "    pq probe:      server selected %s (%v)\n", groupName(r.pqGroup), r.pqProbe.took.Round(time.Millisecond))
 	} else {
 		fmt.Fprintf(&b, "    pq probe:      rejected PQ-only offer: %s\n", shortErr(r.pqProbe.err))
 		fmt.Fprintf(&b, "    classic probe: ok (%v)\n", r.classic.took.Round(time.Millisecond))
+	}
+	if p := r.extraProbe; p != nil {
+		took := p.took.Round(time.Millisecond)
+		switch {
+		case p.accepted:
+			fmt.Fprintf(&b, "    group probe:   HelloRetryRequest selected %s (%v); Go cannot complete a handshake with it\n", groupName(p.group), took)
+		case p.err != nil:
+			fmt.Fprintf(&b, "    group probe:   inconclusive in %v: %s\n", took, shortErr(p.err))
+		default:
+			fmt.Fprintf(&b, "    group probe:   other registered PQ groups rejected (%v)\n", took)
+		}
 	}
 	if len(r.certChain) > 0 {
 		leaf := r.certChain[0]
@@ -194,22 +204,22 @@ func loadRoots(caFile string) (*x509.CertPool, error) {
 
 func main() {
 	var (
-		hostsFile = flag.String("f", "scan-hosts", "file with hosts to scan, one per line")
-		ipList    = flag.String("ip", "", "comma-separated IPv4/IPv6 addresses and CIDR prefixes to scan on port 443, instead of -f")
-		caFile    = flag.String("CAfile", "", "PEM bundle of trusted CA certificates (default: OS trust store)")
-		conc      = flag.Int("c", 50, "number of concurrent scans")
-		timeout   = flag.Duration("t", 10*time.Second, "timeout per handshake")
-		only4     = flag.Bool("4", false, "force IPv4 for all connections")
-		only6     = flag.Bool("6", false, "force IPv6 for all connections")
-		dual      = flag.Bool("dual-stack", false, "scan every host over both IPv4 and IPv6 (one line per family)")
-		verbose   = flag.Bool("verbose", false, "print detailed multi-line output per host")
-		jsonOut   = flag.Bool("json", false, "emit one JSON object per host (JSON Lines), always fully detailed")
-		ech       = flag.Bool("ech", false, "report Encrypted Client Hello: advertised in DNS HTTPS record and accepted by the server")
-		cnsa1     = flag.Bool("cnsa-v1", false, "grade each host against NSA CNSA 1.0 (PP-26-4956); adds ~7 probes per host")
-		cnsa2     = flag.Bool("cnsa-v2", false, "grade each host against NSA CNSA 2.0 (PP-26-4956); adds ~7 probes per host")
+		hostsFile  = flag.String("f", "tls-hosts", "file with hosts to scan, one per line")
+		targetList = flag.String("target", "", "comma-separated hostnames, IPv4/IPv6 addresses (optionally :port) and CIDR prefixes to scan on port 443, instead of -f")
+		caFile     = flag.String("CAfile", "", "PEM bundle of trusted CA certificates (default: OS trust store)")
+		conc       = flag.Int("c", 50, "number of concurrent scans")
+		timeout    = flag.Duration("t", 10*time.Second, "timeout per handshake")
+		only4      = flag.Bool("4", false, "force IPv4 for all connections")
+		only6      = flag.Bool("6", false, "force IPv6 for all connections")
+		dual       = flag.Bool("dual-stack", false, "scan every host over both IPv4 and IPv6 (one line per family)")
+		verbose    = flag.Bool("verbose", false, "print detailed multi-line output per host")
+		jsonOut    = flag.Bool("json", false, "emit one JSON object per host (JSON Lines), always fully detailed")
+		ech        = flag.Bool("ech", false, "report Encrypted Client Hello: advertised in DNS HTTPS record and accepted by the server")
+		cnsa1      = flag.Bool("cnsa-v1", false, "grade each host against NSA CNSA 1.0 (PP-26-4956); adds ~7 probes per host")
+		cnsa2      = flag.Bool("cnsa-v2", false, "grade each host against NSA CNSA 2.0 (PP-26-4956); adds ~7 probes per host")
 	)
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: %s [-4|-6|--dual-stack] [--verbose] [--json] [--ech] [--cnsa-v1] [--cnsa-v2] [-f scan-hosts | -ip addr,cidr,...] [-CAfile ca.pem] [-c N] [-t 10s]\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "usage: %s [-4|-6|--dual-stack] [--verbose] [--json] [--ech] [--cnsa-v1] [--cnsa-v2] [-f tls-hosts | -target host,addr,cidr,...] [-CAfile ca.pem] [-c N] [-t 10s]\n", os.Args[0])
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -219,7 +229,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(2)
 	}
-	targets, err := loadTargets(*hostsFile, *ipList, "443")
+	targets, err := loadTargets(*hostsFile, *targetList, "443")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(2)
@@ -229,7 +239,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(2)
 	}
-	targets = applyIPMode(targets, mode)
+	targets = withIPMode(targets, mode)
 	if *conc < 1 {
 		*conc = 1
 	}
@@ -237,32 +247,9 @@ func main() {
 	s := &scanner{timeout: *timeout, roots: roots, ech: *ech, cnsa1: *cnsa1, cnsa2: *cnsa2}
 	ctx := context.Background()
 
-	// Scan concurrently but print in input order as results become ready.
-	slots := make([]chan result, len(targets))
-	for i := range slots {
-		slots[i] = make(chan result, 1)
-	}
-	jobs := make(chan int)
-	var wg sync.WaitGroup
-	for w := 0; w < *conc; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range jobs {
-				slots[i] <- s.scan(ctx, targets[i])
-			}
-		}()
-	}
-	go func() {
-		for i := range targets {
-			jobs <- i
-		}
-		close(jobs)
-	}()
-
 	enc := json.NewEncoder(os.Stdout) // one compact object per line
-	for _, ch := range slots {
-		r := <-ch
+	// Scan concurrently but print in input order as results become ready.
+	scanOrdered(targets, *conc, func(t target) result { return s.scan(ctx, t) }, func(r result) {
 		if *jsonOut {
 			if err := enc.Encode(r.toJSON()); err != nil {
 				fmt.Fprintln(os.Stderr, "error:", err)
@@ -273,6 +260,5 @@ func main() {
 		} else {
 			fmt.Println(r.summary())
 		}
-	}
-	wg.Wait()
+	})
 }

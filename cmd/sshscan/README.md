@@ -9,12 +9,12 @@ bin/sshscan                          # scans ./ssh-hosts
 bin/sshscan --cnsa-v1 --cnsa-v2      # add CNSA grades
 bin/sshscan --verbose -f hosts.txt   # every advertised algorithm, per-check notes
 bin/sshscan --json --dual-stack      # JSON Lines, one record per host per IP family
-bin/sshscan -ip 192.0.2.0/24,2001:db8::22   # addresses instead of a file
+bin/sshscan -target git.example.com,192.0.2.0/24,[2001:db8::22]:2222   # instead of a file
 ```
 
-Options: `-f` hosts file (`host[:port]`, default port 22), `-ip` comma-separated IPv4/IPv6 addresses and CIDR
-prefixes to scan on port 22 instead of `-f` (mutually exclusive; same expansion rules and 65536-address cap as
-`tlsscan -ip`), `-c` concurrency (50), `-t` timeout (10s),
+Options: `-f` hosts file (`host[:port]`, default port 22), `-target` comma-separated hostnames, IPv4/IPv6
+addresses (each optionally `:port`) and CIDR prefixes to scan (default port 22) instead of `-f` (mutually exclusive;
+same rules as `tlsscan -target`: IPv4 prefixes up to a /16, IPv6 prefixes unlimited and generated lazily), `-c` concurrency (50), `-t` timeout (10s),
 `-4`, `-6`, `--dual-stack` (same semantics as `tlsscan`; default lets the OS choose), `--verbose`, `--json`,
 `--cnsa-v1`, `--cnsa-v2`.
 
@@ -54,8 +54,11 @@ Grades are PASS / WARN / FAIL; a host's overall grade is its worst check.
 ML-DSA host keys are matched by parameter set across the spellings in use: `ssh-mldsa-87` (draft-sfluhrer-ssh-mldsa,
 Go's x/crypto/ssh, and the CNSA 2.0 SSH profile draft-becker-cnsa2-ssh-profile), the composites `ssh-mldsa44-ed25519`
 (OpenSSH 10.6 default) and `ssh-mldsa87-p384` (draft-ietf-sshm-composite-sigs), and older `ssh-mldsa87` / `ml-dsa-87`,
-each with or without a `-cert`, `-cert-v01@openssh.com` or `-cert-v01@golang.org` suffix. A composite on ML-DSA-87 warns
-under CNSA 2.0 because the profile lists only `ssh-mldsa-87`.
+each with or without a `-cert`, `-cert-v01@openssh.com` or `-cert-v01@golang.org` suffix. The CNSA 2.0 SSH profile
+(draft-becker-cnsa2-ssh-profile-07) itself writes `ssh-mldsa87` in §4 and `ssh-mldsa-87` in Appendix A.2; both pass.
+A composite on ML-DSA-87 warns under CNSA 2.0: the profile allows only ML-DSA-87 and says any other algorithm
+"MUST NOT be negotiated", while NIST IR 8547 accepts dual signatures, so the composite is quantum-resistant but not
+profile-compliant.
 
 A non-empty MAC list is graded even when only AEAD ciphers are configured (OpenSSH always advertises MACs, though
 none is negotiated with an AEAD cipher). Only an empty MAC list with all-AEAD ciphers is treated as no MAC in use.

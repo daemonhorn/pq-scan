@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -36,17 +38,74 @@ func suiteProbe(ctx context.Context, t target, suites []uint16, timeout time.Dur
 	if dl, ok := ctx.Deadline(); ok {
 		conn.SetDeadline(dl)
 	}
-	hello, err := buildClientHello(t.host, suites)
+	hello, err := buildClientHello(t.host, suites, suiteProbeGroups, true)
 	if err != nil {
 		return 0, false, err
 	}
 	if _, err := conn.Write(hello); err != nil {
 		return 0, false, err
 	}
-	return readServerHello(conn, suites)
+	sh, alert, err := readServerHello(conn)
+	if err != nil || alert {
+		return 0, false, err
+	}
+	for _, s := range suites {
+		if s == sh.suite {
+			return sh.suite, true, nil
+		}
+	}
+	return sh.suite, false, fmt.Errorf("server chose unoffered suite %#04x", sh.suite)
 }
 
-func buildClientHello(host string, suites []uint16) ([]byte, error) {
+// suiteProbeGroups are offered by suiteProbe, with an X25519 key share.
+var suiteProbeGroups = []uint16{0x001d, 0x0017, 0x0018, 0x0019, 0x11ec, 0x11eb, 0x11ed, 0x0202}
+
+// groupProbe offers only the given groups, with no key shares and all TLS 1.3
+// cipher suites. A TLS 1.3 server that supports one of them must answer with a
+// HelloRetryRequest naming it (RFC 8446 §4.1.4), which identifies the group
+// without completing a handshake. This is how tlsscan sees groups Go's
+// crypto/tls cannot offer. accepted=false means the server answered with an alert.
+func groupProbe(ctx context.Context, t target, groups []uint16, timeout time.Duration) (selected uint16, accepted bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	d := net.Dialer{}
+	conn, err := d.DialContext(ctx, t.dialNetwork(), t.addr())
+	if err != nil {
+		return 0, false, err
+	}
+	defer conn.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		conn.SetDeadline(dl)
+	}
+	hello, err := buildClientHello(t.host, []uint16{suiteAES128GCM, suiteAES256GCM, suiteChaCha20}, groups, false)
+	if err != nil {
+		return 0, false, err
+	}
+	if _, err := conn.Write(hello); err != nil {
+		return 0, false, err
+	}
+	sh, alert, err := readServerHello(conn)
+	switch {
+	case err != nil:
+		return 0, false, err
+	case alert:
+		return 0, false, nil
+	case sh.group == 0:
+		return 0, false, errors.New("ServerHello without key_share")
+	}
+	for _, g := range groups {
+		if g == sh.group {
+			return sh.group, true, nil
+		}
+	}
+	return sh.group, false, fmt.Errorf("server selected unoffered group %#04x", sh.group)
+}
+
+// buildClientHello returns a TLS 1.3-only ClientHello record offering suites
+// and groups. With x25519Share it carries one (random) X25519 key share;
+// without, an empty key_share list, so the server must send a
+// HelloRetryRequest to pick a group.
+func buildClientHello(host string, suites, groups []uint16, x25519Share bool) ([]byte, error) {
 	u16 := func(b []byte, v uint16) []byte { return binary.BigEndian.AppendUint16(b, v) }
 	ext := func(typ uint16, body []byte) []byte {
 		b := u16(nil, typ)
@@ -69,7 +128,6 @@ func buildClientHello(host string, suites []uint16) ([]byte, error) {
 		name = append(name, host...)
 		exts = append(exts, ext(0, append(u16(nil, uint16(len(name))), name...))...)
 	}
-	groups := []uint16{0x001d, 0x0017, 0x0018, 0x0019, 0x11ec, 0x11eb, 0x11ed, 0x0202}
 	g := u16(nil, uint16(2*len(groups)))
 	for _, id := range groups {
 		g = u16(g, id)
@@ -82,9 +140,12 @@ func buildClientHello(host string, suites []uint16) ([]byte, error) {
 	}
 	exts = append(exts, ext(13, sg)...)
 	exts = append(exts, ext(43, []byte{2, 0x03, 0x04})...) // supported_versions: TLS 1.3 only
-	ks := u16(nil, 0x001d)
-	ks = u16(ks, 32)
-	ks = append(ks, share...)
+	var ks []byte                                          // KeyShareClientHello.client_shares
+	if x25519Share {
+		ks = u16(nil, 0x001d)
+		ks = u16(ks, 32)
+		ks = append(ks, share...)
+	}
 	exts = append(exts, ext(51, append(u16(nil, uint16(len(ks))), ks...))...)
 
 	body := u16(nil, 0x0303) // legacy_version
@@ -106,40 +167,76 @@ func buildClientHello(host string, suites []uint16) ([]byte, error) {
 	return append(rec, hs...), nil
 }
 
-func readServerHello(r io.Reader, offered []uint16) (uint16, bool, error) {
+// hrrRandom is ServerHello.random in a HelloRetryRequest: SHA-256 of
+// "HelloRetryRequest" (RFC 8446 §4.1.3).
+var hrrRandom = sha256.Sum256([]byte("HelloRetryRequest"))
+
+// serverHello is what the raw probes read from a ServerHello or HelloRetryRequest.
+type serverHello struct {
+	suite uint16
+	hrr   bool
+	group uint16 // key_share group (selected_group in an HRR); 0 if absent
+}
+
+// readServerHello reads the first record. alert=true means the server
+// refused the ClientHello.
+func readServerHello(r io.Reader) (sh serverHello, alert bool, err error) {
 	var hdr [5]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
-		return 0, false, err
+		return sh, false, err
 	}
 	n := int(binary.BigEndian.Uint16(hdr[3:5]))
 	if n == 0 || n > 1<<14+256 {
-		return 0, false, errors.New("bad record length")
+		return sh, false, errors.New("bad record length")
 	}
 	body := make([]byte, n)
 	if _, err := io.ReadFull(r, body); err != nil {
-		return 0, false, err
+		return sh, false, err
 	}
 	switch hdr[0] {
-	case 0x15: // alert: the server refused every suite we offered
-		return 0, false, nil
+	case 0x15: // alert: the server refused everything we offered
+		return sh, true, nil
 	case 0x16:
 	default:
-		return 0, false, fmt.Errorf("unexpected record type %#x", hdr[0])
+		return sh, false, fmt.Errorf("unexpected record type %#x", hdr[0])
 	}
-	// handshake(1) len(3) version(2) random(32) sid_len(1) sid cipher(2)
-	if len(body) < 39 || body[0] != 0x02 {
-		return 0, false, errors.New("not a ServerHello")
+	sh, err = parseServerHello(body)
+	return sh, false, err
+}
+
+// parseServerHello parses a ServerHello handshake message: type(1) len(3)
+// version(2) random(32) sid_len(1) sid cipher(2) compression(1) extensions.
+func parseServerHello(b []byte) (serverHello, error) {
+	var sh serverHello
+	if len(b) < 39 || b[0] != 0x02 {
+		return sh, errors.New("not a ServerHello")
 	}
+	sh.hrr = bytes.Equal(b[6:38], hrrRandom[:])
 	i := 4 + 2 + 32
-	i += 1 + int(body[i])
-	if i+2 > len(body) {
-		return 0, false, errors.New("truncated ServerHello")
+	i += 1 + int(b[i])
+	if i+3 > len(b) {
+		return sh, errors.New("truncated ServerHello")
 	}
-	chosen := binary.BigEndian.Uint16(body[i : i+2])
-	for _, s := range offered {
-		if s == chosen {
-			return chosen, true, nil
+	sh.suite = binary.BigEndian.Uint16(b[i : i+2])
+	i += 3 // cipher, compression
+	if i+2 > len(b) {
+		return sh, nil // no extensions (TLS 1.2 and older)
+	}
+	end := i + 2 + int(binary.BigEndian.Uint16(b[i:i+2]))
+	if end > len(b) {
+		return sh, errors.New("truncated ServerHello extensions")
+	}
+	for i += 2; i+4 <= end; {
+		typ := binary.BigEndian.Uint16(b[i : i+2])
+		l := int(binary.BigEndian.Uint16(b[i+2 : i+4]))
+		i += 4
+		if i+l > end {
+			return sh, errors.New("truncated ServerHello extension")
 		}
+		if typ == 51 && l >= 2 { // key_share: selected_group (HRR) or KeyShareEntry
+			sh.group = binary.BigEndian.Uint16(b[i : i+2])
+		}
+		i += l
 	}
-	return chosen, false, fmt.Errorf("server chose unoffered suite %#04x", chosen)
+	return sh, nil
 }
