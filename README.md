@@ -40,6 +40,12 @@ both accept ML-KEM-1024 (`SecP384r1MLKEM1024`) and negotiate TLS 1.3. Both still
 they also accept `X25519MLKEM768`, and their certificates are ECDSA P-256 and RSA-2048, not ML-DSA-87.
 No public host passed either CNSA version in the scan that found them, so these are near-misses, not passing examples.
 
+A third entry, `test.openquantumsafe.org:6357` (added 2026-12-06), accepts only `MLKEM1024` and has an ML-DSA-87
+server certificate. It reports `CERT=WARN` and `CNSA2=WARN[suite,cert]` because Go cannot complete a handshake with it
+(see the [`tlsscan` README](cmd/tlsscan/README.md#servers-go-cannot-handshake-with-certwarn)). That is not a near-pass:
+checked with OpenSSL on 2026-12-06, its intermediate certificate is signed with RSA/SHA-256 and its test root had
+expired on 2026-11-30.
+
 `go.mod` pins Go 1.27.4 for the ML-KEM-1024 groups, the negotiated-group API and ML-DSA certificate
 support in `crypto/tls`. With the default `GOTOOLCHAIN=auto`, a system Go that is 1.27.4 or newer is
 used as is; an older one downloads the pinned toolchain (checksum-verified). `crypto/tls` depends on
