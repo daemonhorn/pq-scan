@@ -361,6 +361,7 @@ func quicHello(ctx context.Context, t target, suites, groups []uint16, x25519Sha
 			}
 			rep := x.datagram(buf[:n], server)
 			if rep.done {
+				rep.sh.addr = addr.Addr().String()
 				return rep.sh, rep.alert, rep.err
 			}
 			if rep.retry {

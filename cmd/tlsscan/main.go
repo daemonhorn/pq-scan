@@ -64,10 +64,16 @@ func (r result) summary() string {
 		pq = "PQ=yes (" + groupName(r.pqGroup) + ")"
 	}
 	cert := "CERT=ok"
-	if r.certErr != nil {
+	switch {
+	case r.goErr != nil:
+		cert = "CERT=WARN (" + certNotChecked + ")"
+	case r.certErr != nil:
 		cert = "CERT=INVALID (" + shortErr(r.certErr) + ")"
 	}
 	line := fmt.Sprintf("%-32s %-7s %-34s %s", r.t, versionName(r.version), pq, cert)
+	if r.goErr != nil && r.t.proto != "" {
+		line += "  ALPN=unconfirmed" // the HTTP version is only agreed later in the handshake
+	}
 	if r.ech != nil {
 		line += "  " + r.ech.summary()
 	}
@@ -97,9 +103,14 @@ func (r result) verbose() string {
 	if r.alpn != "" {
 		fmt.Fprintf(&b, "    alpn:          %s\n", r.alpn)
 	}
-	if r.pq && !r.pqHRR {
+	switch {
+	case r.goErr != nil:
+		fmt.Fprintf(&b, "    handshake:     not completed; Go's ClientHello got: %s\n", shortErr(r.goErr))
+		fmt.Fprintf(&b, "    source:        the server's replies to hand-built ClientHellos\n")
+		fmt.Fprintf(&b, "    cert warning:  %s (a known cause is an ML-DSA chain, see go.dev/issue/82536)\n", certNotChecked)
+	case r.pq && !r.pqHRR:
 		fmt.Fprintf(&b, "    pq probe:      server selected %s (%v)\n", groupName(r.pqGroup), r.pqProbe.took.Round(time.Millisecond))
-	} else {
+	default:
 		fmt.Fprintf(&b, "    pq probe:      rejected PQ-only offer: %s\n", shortErr(r.pqProbe.err))
 		fmt.Fprintf(&b, "    classic probe: ok (%v)\n", r.classic.took.Round(time.Millisecond))
 	}
@@ -123,9 +134,11 @@ func (r result) verbose() string {
 		fmt.Fprintf(&b, "    cert SANs:     %d\n", len(leaf.DNSNames)+len(leaf.IPAddresses))
 		fmt.Fprintf(&b, "    chain sent:    %d certs\n", len(r.certChain))
 	}
-	if r.certErr != nil {
+	switch {
+	case r.goErr != nil: // warned above
+	case r.certErr != nil:
 		fmt.Fprintf(&b, "    cert error:    %v\n", r.certErr)
-	} else {
+	default:
 		fmt.Fprintf(&b, "    cert verified: yes (chain of %d to a trusted root)\n", len(r.verifiedChain))
 	}
 	if r.ech != nil {

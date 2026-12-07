@@ -19,9 +19,13 @@ type jsonResult struct {
 	ALPN        string    `json:"alpn,omitempty"`
 	PQ          *jsonPQ   `json:"pq,omitempty"`
 	Cert        *jsonCert `json:"cert,omitempty"`
-	ECH         *jsonECH  `json:"ech,omitempty"`
-	CNSA1       *jsonCNSA `json:"cnsa_v1,omitempty"`
-	CNSA2       *jsonCNSA `json:"cnsa_v2,omitempty"`
+	// Go could not complete a handshake; the results come from the replies to
+	// hand-built ClientHellos, and the certificate was not seen.
+	HandshakeIncomplete bool      `json:"handshake_incomplete,omitempty"`
+	CertWarning         string    `json:"cert_warning,omitempty"`
+	ECH                 *jsonECH  `json:"ech,omitempty"`
+	CNSA1               *jsonCNSA `json:"cnsa_v1,omitempty"`
+	CNSA2               *jsonCNSA `json:"cnsa_v2,omitempty"`
 }
 
 type jsonPQ struct {
@@ -81,6 +85,9 @@ func (r result) toJSON() jsonResult {
 	}
 	if len(r.certChain) > 0 {
 		j.Cert = certJSON(r.certChain[0], r)
+	}
+	if r.goErr != nil {
+		j.HandshakeIncomplete, j.CertWarning = true, certNotChecked
 	}
 	if r.ech != nil {
 		j.ECH = r.ech.toJSON()

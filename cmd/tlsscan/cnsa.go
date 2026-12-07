@@ -139,14 +139,14 @@ func (s *scanner) cnsaVersion(ctx context.Context, t target, r *result, rep *cns
 func (s *scanner) cnsaKex(ctx context.Context, t target, r *result, rep *cnsaReport) {
 	if rep.profile == cnsa1 {
 		// Table II: ECDH with P-384. PQC is not required by CNSA 1.0.
-		p := s.handshake(ctx, t, hello{groups: []tls.CurveID{tls.CurveP384}})
+		p := s.tryGroups(ctx, t, r, []tls.CurveID{tls.CurveP384})
 		switch {
 		case p.ok():
 			rep.add("kex", gPass, "ECDH P-384 accepted")
 		case inconclusive(p.err):
 			rep.add("kex", gWarn, "P-384 probe inconclusive: %s", shortErr(p.err))
 		default:
-			if q := s.handshake(ctx, t, hello{groups: []tls.CurveID{tls.CurveP521}}); q.ok() {
+			if q := s.tryGroups(ctx, t, r, []tls.CurveID{tls.CurveP521}); q.ok() {
 				rep.add("kex", gWarn, "P-384 not accepted; P-521 is outside Table II")
 			} else {
 				rep.add("kex", gFail, "ECDH P-384 not accepted")
@@ -156,7 +156,7 @@ func (s *scanner) cnsaKex(ctx context.Context, t target, r *result, rep *cnsaRep
 	}
 
 	// CNSA 2.0: ML-KEM-1024 (pure or hybrid with P-384).
-	p := s.handshake(ctx, t, hello{groups: cnsa2Groups})
+	p := s.tryGroups(ctx, t, r, cnsa2Groups)
 	if !p.ok() && !inconclusive(p.err) && r.version == tls.VersionTLS13 {
 		// ML-KEM-1024 paired with X448, which Go cannot offer.
 		switch x := s.probeGroups(ctx, t, []tls.CurveID{groupMLKEM1024X448}); {
@@ -176,7 +176,7 @@ func (s *scanner) cnsaKex(ctx context.Context, t target, r *result, rep *cnsaRep
 	case r.pq:
 		rep.add("kex", gFail, "PQ via %s only (%s); CNSA 2.0 requires ML-KEM-1024", groupName(r.pqGroup), mlkemLevel(r.pqGroup))
 	default:
-		if q := s.handshake(ctx, t, hello{groups: cnsa1Groups}); q.ok() {
+		if q := s.tryGroups(ctx, t, r, cnsa1Groups); q.ok() {
 			rep.add("kex", gFail, "classical %s only; CNSA 2.0 requires ML-KEM-1024", groupName(q.state.CurveID))
 		} else {
 			rep.add("kex", gFail, "no ML-KEM-1024 or approved classical group accepted")
@@ -189,7 +189,7 @@ func (s *scanner) cnsaGroups(ctx context.Context, t target, r *result, rep *cnsa
 	if rep.profile == cnsa2 {
 		weak, okNote = weakGroupsV2, "only ML-KEM-1024 groups accepted (FFDHE not probed)"
 	}
-	p := s.handshake(ctx, t, hello{groups: weak})
+	p := s.tryGroups(ctx, t, r, weak)
 	switch {
 	case p.ok():
 		rep.add("groups", gFail, "accepts non-approved group %s; remove it", groupName(p.state.CurveID))
@@ -347,6 +347,10 @@ func gradeSig(alg x509.SignatureAlgorithm, p profile) (grade, string) {
 // cnsaCert grades the verified chain (or the presented chain when it does not
 // verify). The self-signature of a self-signed root is not graded.
 func cnsaCert(r *result, rep *cnsaReport) {
+	if r.goErr != nil {
+		rep.add("cert", gWarn, certNotChecked)
+		return
+	}
 	chain := r.verifiedChain
 	if chain == nil {
 		chain = r.certChain

@@ -203,6 +203,9 @@ type result struct {
 	verifiedChain []*x509.Certificate // set when certErr == nil
 	cnsa1, cnsa2  *cnsaReport         // set with --cnsa-v1 / --cnsa-v2
 	ech           *echInfo            // set with --ech
+	// goErr is set when Go's handshake was refused and the result comes from
+	// fallback(); the certificate was then not seen.
+	goErr error
 }
 
 type scanner struct {
@@ -270,11 +273,30 @@ func (s *scanner) scan(ctx context.Context, t target) result {
 		r.classic = &c
 		final = c
 	}
-	if !final.ok() {
+	switch {
+	case final.ok():
+		s.readState(ctx, t, &r, final)
+	case handshakeRefused(final.err) && s.fallback(ctx, t, &r):
+		r.goErr = final.err
+	default:
 		r.err = final.err
 		return r
 	}
 
+	if s.ech {
+		r.ech = s.probeECH(ctx, t)
+	}
+	if s.cnsa1 {
+		r.cnsa1 = s.gradeCNSA(ctx, t, &r, cnsa1)
+	}
+	if s.cnsa2 {
+		r.cnsa2 = s.gradeCNSA(ctx, t, &r, cnsa2)
+	}
+	return r
+}
+
+// readState records what a completed handshake showed.
+func (s *scanner) readState(ctx context.Context, t target, r *result, final probe) {
 	st := final.state
 	r.addr = final.addr
 	r.version = st.Version
@@ -291,17 +313,6 @@ func (s *scanner) scan(ctx context.Context, t target) result {
 			r.pq, r.pqGroup, r.pqHRR = true, p.group, true
 		}
 	}
-
-	if s.ech {
-		r.ech = s.probeECH(ctx, t)
-	}
-	if s.cnsa1 {
-		r.cnsa1 = s.gradeCNSA(ctx, t, &r, cnsa1)
-	}
-	if s.cnsa2 {
-		r.cnsa2 = s.gradeCNSA(ctx, t, &r, cnsa2)
-	}
-	return r
 }
 
 // verify checks the presented chain against the configured roots (OS store by

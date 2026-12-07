@@ -39,8 +39,9 @@ func suiteProbe(ctx context.Context, t target, suites []uint16, timeout time.Dur
 	return sh.suite, false, fmt.Errorf("server chose unoffered suite %#04x", sh.suite)
 }
 
-// suiteProbeGroups are offered by suiteProbe, with an X25519 key share.
-var suiteProbeGroups = []uint16{0x001d, 0x0017, 0x0018, 0x0019, 0x11ec, 0x11eb, 0x11ed, 0x0202}
+// suiteProbeGroups are offered by suiteProbe, with an X25519 key share. They
+// include every PQ group, so a server limited to one still names a suite.
+var suiteProbeGroups = append([]uint16{0x001d, 0x0017, 0x0018, 0x0019, 0x11ec, 0x11eb, 0x11ed, 0x0202}, curveIDs(extraPQGroups)...)
 
 // groupProbe offers only the given groups, with no key shares and all TLS 1.3
 // cipher suites. A TLS 1.3 server that supports one of them must answer with a
@@ -89,7 +90,9 @@ func exchangeHello(ctx context.Context, t target, suites, groups []uint16, x2551
 	if _, err := conn.Write(hello); err != nil {
 		return sh, false, err
 	}
-	return readServerHello(conn)
+	sh, alert, err = readServerHello(conn)
+	sh.addr = remoteIP(conn)
+	return sh, alert, err
 }
 
 // buildClientHello returns a TLS 1.3-only ClientHello record offering suites
@@ -186,6 +189,7 @@ type serverHello struct {
 	suite uint16
 	hrr   bool
 	group uint16 // key_share group (selected_group in an HRR); 0 if absent
+	addr  string // IP address it came from; set by exchangeHello
 }
 
 // readServerHello reads the first record. alert=true means the server
