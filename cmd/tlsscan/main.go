@@ -42,6 +42,8 @@ func shortErr(err error) string {
 		default:
 			return "invalid: " + inv.Error()
 		}
+	case errors.Is(err, errNoQUIC):
+		return errNoQUIC.Error()
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
 	}
@@ -141,8 +143,9 @@ func (r result) verbose() string {
 }
 
 // parseHosts reads one host per line: "host" or "host:port" or "[v6]:port".
-// Blank lines and '#' comments (whole-line or trailing) are ignored.
-func parseHosts(f *os.File) ([]target, error) {
+// Blank lines and '#' comments (whole-line or trailing) are ignored. A host
+// without a port gets port.
+func parseHosts(f *os.File, port string) ([]target, error) {
 	var out []target
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
@@ -156,7 +159,7 @@ func parseHosts(f *os.File) ([]target, error) {
 		}
 		line = strings.TrimPrefix(strings.TrimPrefix(line, "https://"), "http://")
 		line = strings.TrimSuffix(line, "/")
-		t := target{host: line, port: "443"}
+		t := target{host: line, port: port}
 		if h, p, err := net.SplitHostPort(line); err == nil {
 			t = target{host: h, port: p}
 		} else {
@@ -205,7 +208,9 @@ func loadRoots(caFile string) (*x509.CertPool, error) {
 func main() {
 	var (
 		hostsFile  = flag.String("f", "tls-hosts", "file with hosts to scan, one per line")
-		targetList = flag.String("target", "", "comma-separated hostnames, IPv4/IPv6 addresses (optionally :port) and CIDR prefixes to scan on port 443, instead of -f")
+		targetList = flag.String("target", "", "comma-separated hostnames, IPv4/IPv6 addresses (optionally :port) and CIDR prefixes to scan, instead of -f")
+		port       = flag.Int("port", 443, "port for targets that do not name their own (host:port still wins)")
+		httpList   = flag.String("http", "", "comma-separated HTTP versions to test, one line each: 1, 2 (TCP) and 3 (QUIC over UDP); default: one TCP handshake offering h2 and http/1.1")
 		caFile     = flag.String("CAfile", "", "PEM bundle of trusted CA certificates (default: OS trust store)")
 		conc       = flag.Int("c", 50, "number of concurrent scans")
 		timeout    = flag.Duration("t", 10*time.Second, "timeout per handshake")
@@ -219,7 +224,7 @@ func main() {
 		cnsa2      = flag.Bool("cnsa-v2", false, "grade each host against NSA CNSA 2.0 (PP-26-4956); adds ~7 probes per host")
 	)
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: %s [-4|-6|--dual-stack] [--verbose] [--json] [--ech] [--cnsa-v1] [--cnsa-v2] [-f tls-hosts | -target host,addr,cidr,...] [-CAfile ca.pem] [-c N] [-t 10s]\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "usage: %s [-4|-6|--dual-stack] [--verbose] [--json] [--ech] [--cnsa-v1] [--cnsa-v2] [-f tls-hosts | -target host,addr,cidr,...] [--port 443] [--http 1,2,3] [-CAfile ca.pem] [-c N] [-t 10s]\n", os.Args[0])
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -229,7 +234,17 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(2)
 	}
-	targets, err := loadTargets(*hostsFile, *targetList, "443")
+	defaultPort, err := portString(*port)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(2)
+	}
+	httpVersions, err := parseHTTPVersions(*httpList)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(2)
+	}
+	targets, err := loadTargets(*hostsFile, *targetList, defaultPort)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(2)
@@ -239,7 +254,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(2)
 	}
-	targets = withIPMode(targets, mode)
+	targets = withHTTP(withIPMode(targets, mode), httpVersions)
 	if *conc < 1 {
 		*conc = 1
 	}

@@ -41,8 +41,8 @@ func (t target) String() string {
 }
 
 // parseHosts reads one host per line: "host", "host:port" or "[v6]:port".
-// Blank lines and '#' comments are ignored. The default port is 22.
-func parseHosts(f *os.File) ([]target, error) {
+// Blank lines and '#' comments are ignored. A host without a port gets port.
+func parseHosts(f *os.File, port string) ([]target, error) {
 	var out []target
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
@@ -54,7 +54,7 @@ func parseHosts(f *os.File) ([]target, error) {
 		if line == "" {
 			continue
 		}
-		t := target{host: strings.Trim(line, "[]"), port: "22"}
+		t := target{host: strings.Trim(line, "[]"), port: port}
 		if h, p, err := net.SplitHostPort(line); err == nil {
 			t = target{host: h, port: p}
 		}

@@ -10,10 +10,12 @@ bin/sshscan --cnsa-v1 --cnsa-v2      # add CNSA grades
 bin/sshscan --verbose -f hosts.txt   # every advertised algorithm, per-check notes
 bin/sshscan --json --dual-stack      # JSON Lines, one record per host per IP family
 bin/sshscan -target git.example.com,192.0.2.0/24,[2001:db8::22]:2222   # instead of a file
+bin/sshscan -target 192.0.2.0/24 --port 2222   # another port
 ```
 
-Options: `-f` hosts file (`host[:port]`, default port 22), `-target` comma-separated hostnames, IPv4/IPv6
-addresses (each optionally `:port`) and CIDR prefixes to scan (default port 22) instead of `-f` (mutually exclusive;
+Options: `-f` hosts file (`host[:port]`), `--port` port for every target that does not name its own (default 22;
+an explicit `host:port` wins), `-target` comma-separated hostnames, IPv4/IPv6
+addresses (each optionally `:port`) and CIDR prefixes to scan instead of `-f` (mutually exclusive;
 same rules as `tlsscan -target`: IPv4 prefixes up to a /16, IPv6 prefixes unlimited and generated lazily), `-c` concurrency (50), `-t` timeout (10s),
 `-4`, `-6`, `--dual-stack` (same semantics as `tlsscan`; default lets the OS choose), `--verbose`, `--json`,
 `--cnsa-v1`, `--cnsa-v2`.

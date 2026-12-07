@@ -391,7 +391,7 @@ func (s *scanner) probeECH(ctx context.Context, t target) *echInfo {
 	info.status = echFailed
 	for _, l := range lists {
 		hctx, cancel := context.WithTimeout(ctx, s.timeout)
-		d := &tls.Dialer{NetDialer: &net.Dialer{}, Config: &tls.Config{
+		st, _, err := dialTLS(hctx, t, &tls.Config{
 			ServerName:                     t.host,
 			MinVersion:                     tls.VersionTLS13,
 			InsecureSkipVerify:             true, // trust is graded by the main CERT check
@@ -400,12 +400,9 @@ func (s *scanner) probeECH(ctx context.Context, t target) *echInfo {
 			// even with InsecureSkipVerify, which would misreport a rejecting
 			// server as a failure. We only classify here; trust is graded by CERT.
 			EncryptedClientHelloRejectionVerify: func(tls.ConnectionState) error { return nil },
-		}}
-		conn, err := d.DialContext(hctx, t.dialNetwork(), t.addr())
+		})
 		cancel()
 		if err == nil {
-			st := conn.(*tls.Conn).ConnectionState()
-			conn.Close()
 			if st.ECHAccepted {
 				info.status, info.err = echEnabled, nil
 				return info

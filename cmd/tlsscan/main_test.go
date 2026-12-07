@@ -144,7 +144,7 @@ func TestParseHosts(t *testing.T) {
 	os.WriteFile(p, []byte("# c\n\nexample.com\nfoo.org:8443 # trailing\nhttps://bar.net/\n[::1]:444\n"), 0o644)
 	f, _ := os.Open(p)
 	defer f.Close()
-	got, err := parseHosts(f)
+	got, err := parseHosts(f, "443")
 	if err != nil {
 		t.Fatal(err)
 	}

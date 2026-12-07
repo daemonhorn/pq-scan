@@ -6,11 +6,12 @@ CNSA 1.0 / CNSA 2.0 algorithm tables from *Immediate Actions to Push Toward Post
 
 | Tool | Scans | Reports |
 |---|---|---|
-| [`tlsscan`](cmd/tlsscan/README.md) | TLS servers | negotiated TLS version, PQ key exchange group, certificate validity, Encrypted Client Hello, CNSA 1.0/2.0 grade |
+| [`tlsscan`](cmd/tlsscan/README.md) | TLS servers (HTTP/1.1, HTTP/2 and HTTP/3 over QUIC) | negotiated TLS version, PQ key exchange group, certificate validity, Encrypted Client Hello, CNSA 1.0/2.0 grade |
 | [`sshscan`](cmd/sshscan/README.md) | SSH servers | PQ key exchange support, CNSA 1.0/2.0 grade of key exchange, host keys, ciphers and MACs |
 
 Both read a host list, scan concurrently, print **one line per host** (more with `--verbose`, JSON Lines
-with `--json`), and share the options `-f`, `-target` (hostnames, addresses and CIDR prefixes instead of a hosts file), `-c`, `-t`, `-4`, `-6`, `--dual-stack`, `--cnsa-v1`, `--cnsa-v2`.
+with `--json`), and share the options `-f`, `-target` (hostnames, addresses and CIDR prefixes instead of a hosts file), `--port` (default 443 / 22), `-c`, `-t`, `-4`, `-6`, `--dual-stack`, `--cnsa-v1`, `--cnsa-v2`.
+`tlsscan --http 1,2,3` tests specific HTTP versions, including HTTP/3 over QUIC/UDP.
 
 ```
 $ bin/tlsscan --cnsa-v2
@@ -42,8 +43,9 @@ No public host passed either CNSA version in the scan that found them, so these 
 `go.mod` pins Go 1.27.4 for the ML-KEM-1024 groups, the negotiated-group API and ML-DSA certificate
 support in `crypto/tls`. With the default `GOTOOLCHAIN=auto`, a system Go that is 1.27.4 or newer is
 used as is; an older one downloads the pinned toolchain (checksum-verified). `crypto/tls` depends on
-dozens of std-internal packages, so it cannot be vendored. The one third-party dependency
-(`golang.org/x/net/dns/dnsmessage`, for `tlsscan --ech`) is vendored in `vendor/`.
+dozens of std-internal packages, so it cannot be vendored. The third-party dependencies are vendored in
+`vendor/`: `golang.org/x/net` (`dns/dnsmessage` for `tlsscan --ech`, `quic` for `tlsscan --http 3`) and the
+parts of `golang.org/x/crypto` and `golang.org/x/sys` that `quic` imports.
 
 ## Grading
 
@@ -61,7 +63,7 @@ cmd/tlsscan/   TLS scanner
 cmd/sshscan/   SSH scanner
 tls-hosts      default TLS host list (+ tls-hosts.removed)
 ssh-hosts      default SSH host list
-vendor/        vendored dependency
+vendor/        vendored dependencies
 ```
 
 The two tools share behavior, not code: the host-file parsing, IP-family handling and grade types in

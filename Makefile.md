@@ -11,7 +11,7 @@ Both tools (`tlsscan`, `sshscan`) are pure Go with no cgo, so every platform nee
 - Some distribution packages set `GOTOOLCHAIN=local`, which turns the download off. Check with
   `go env GOTOOLCHAIN`. If it prints `local`, build with `GOTOOLCHAIN=auto make` or run
   `go env -w GOTOOLCHAIN=auto` once.
-- No network access is needed for dependencies: `golang.org/x/net/dns/dnsmessage` is vendored in `vendor/`.
+- No network access is needed for dependencies: the `golang.org/x` packages used are vendored in `vendor/`.
   The only download is the Go toolchain itself, and only when the system Go is older than 1.27.4.
 
 Run the binaries from the repository root so they find the default host lists (`tls-hosts`, `ssh-hosts`),

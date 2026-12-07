@@ -27,25 +27,7 @@ const (
 // A HelloRetryRequest also names the selected suite, so servers that prefer a
 // group we did not send a key share for are still handled.
 func suiteProbe(ctx context.Context, t target, suites []uint16, timeout time.Duration) (chosen uint16, accepted bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	d := net.Dialer{}
-	conn, err := d.DialContext(ctx, t.dialNetwork(), t.addr())
-	if err != nil {
-		return 0, false, err
-	}
-	defer conn.Close()
-	if dl, ok := ctx.Deadline(); ok {
-		conn.SetDeadline(dl)
-	}
-	hello, err := buildClientHello(t.host, suites, suiteProbeGroups, true)
-	if err != nil {
-		return 0, false, err
-	}
-	if _, err := conn.Write(hello); err != nil {
-		return 0, false, err
-	}
-	sh, alert, err := readServerHello(conn)
+	sh, alert, err := exchangeHello(ctx, t, suites, suiteProbeGroups, true, timeout)
 	if err != nil || alert {
 		return 0, false, err
 	}
@@ -66,25 +48,7 @@ var suiteProbeGroups = []uint16{0x001d, 0x0017, 0x0018, 0x0019, 0x11ec, 0x11eb, 
 // without completing a handshake. This is how tlsscan sees groups Go's
 // crypto/tls cannot offer. accepted=false means the server answered with an alert.
 func groupProbe(ctx context.Context, t target, groups []uint16, timeout time.Duration) (selected uint16, accepted bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	d := net.Dialer{}
-	conn, err := d.DialContext(ctx, t.dialNetwork(), t.addr())
-	if err != nil {
-		return 0, false, err
-	}
-	defer conn.Close()
-	if dl, ok := ctx.Deadline(); ok {
-		conn.SetDeadline(dl)
-	}
-	hello, err := buildClientHello(t.host, []uint16{suiteAES128GCM, suiteAES256GCM, suiteChaCha20}, groups, false)
-	if err != nil {
-		return 0, false, err
-	}
-	if _, err := conn.Write(hello); err != nil {
-		return 0, false, err
-	}
-	sh, alert, err := readServerHello(conn)
+	sh, alert, err := exchangeHello(ctx, t, []uint16{suiteAES128GCM, suiteAES256GCM, suiteChaCha20}, groups, false, timeout)
 	switch {
 	case err != nil:
 		return 0, false, err
@@ -101,11 +65,51 @@ func groupProbe(ctx context.Context, t target, groups []uint16, timeout time.Dur
 	return sh.group, false, fmt.Errorf("server selected unoffered group %#04x", sh.group)
 }
 
+// exchangeHello sends one hand-built ClientHello over t's transport and reads
+// the server's first answer. alert=true means the server refused it.
+func exchangeHello(ctx context.Context, t target, suites, groups []uint16, x25519Share bool, timeout time.Duration) (sh serverHello, alert bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if t.proto == "3" {
+		return quicHello(ctx, t, suites, groups, x25519Share)
+	}
+	d := net.Dialer{}
+	conn, err := d.DialContext(ctx, t.dialNetwork(), t.addr())
+	if err != nil {
+		return sh, false, err
+	}
+	defer conn.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		conn.SetDeadline(dl)
+	}
+	hello, err := buildClientHello(t.host, suites, groups, x25519Share)
+	if err != nil {
+		return sh, false, err
+	}
+	if _, err := conn.Write(hello); err != nil {
+		return sh, false, err
+	}
+	return readServerHello(conn)
+}
+
 // buildClientHello returns a TLS 1.3-only ClientHello record offering suites
 // and groups. With x25519Share it carries one (random) X25519 key share;
 // without, an empty key_share list, so the server must send a
 // HelloRetryRequest to pick a group.
 func buildClientHello(host string, suites, groups []uint16, x25519Share bool) ([]byte, error) {
+	hs, err := clientHelloMessage(host, suites, groups, x25519Share, nil)
+	if err != nil {
+		return nil, err
+	}
+	rec := []byte{0x16, 0x03, 0x01}
+	rec = binary.BigEndian.AppendUint16(rec, uint16(len(hs)))
+	return append(rec, hs...), nil
+}
+
+// clientHelloMessage is the ClientHello handshake message itself. A non-nil
+// quicSCID builds the QUIC form: empty session ID, ALPN h3 and transport
+// parameters carrying that source connection ID (RFC 9001 §8).
+func clientHelloMessage(host string, suites, groups []uint16, x25519Share bool, quicSCID []byte) ([]byte, error) {
 	u16 := func(b []byte, v uint16) []byte { return binary.BigEndian.AppendUint16(b, v) }
 	ext := func(typ uint16, body []byte) []byte {
 		b := u16(nil, typ)
@@ -147,6 +151,14 @@ func buildClientHello(host string, suites, groups []uint16, x25519Share bool) ([
 		ks = append(ks, share...)
 	}
 	exts = append(exts, ext(51, append(u16(nil, uint16(len(ks))), ks...))...)
+	if quicSCID != nil {
+		sid = nil
+		exts = append(exts, ext(16, []byte{0, 3, 2, 'h', '3'})...) // ALPN
+		// quic_transport_parameters: initial_max_streams_uni (0x09) = 3, which
+		// HTTP/3 requires, and initial_source_connection_id (0x0f).
+		params := []byte{0x09, 0x01, 0x03, 0x0f, byte(len(quicSCID))}
+		exts = append(exts, ext(57, append(params, quicSCID...))...)
+	}
 
 	body := u16(nil, 0x0303) // legacy_version
 	body = append(body, random...)
@@ -162,9 +174,7 @@ func buildClientHello(host string, suites, groups []uint16, x25519Share bool) ([
 
 	hs := []byte{0x01, byte(len(body) >> 16), byte(len(body) >> 8), byte(len(body))}
 	hs = append(hs, body...)
-	rec := []byte{0x16, 0x03, 0x01}
-	rec = u16(rec, uint16(len(hs)))
-	return append(rec, hs...), nil
+	return hs, nil
 }
 
 // hrrRandom is ServerHello.random in a HelloRetryRequest: SHA-256 of

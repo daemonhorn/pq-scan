@@ -10,8 +10,9 @@ import (
 type jsonResult struct {
 	Host        string    `json:"host"`
 	Port        string    `json:"port"`
-	Address     string    `json:"address,omitempty"`    // IP the scan connected to
-	IPVersion   int       `json:"ip_version,omitempty"` // 4 or 6
+	Address     string    `json:"address,omitempty"`      // IP the scan connected to
+	IPVersion   int       `json:"ip_version,omitempty"`   // 4 or 6
+	HTTPVersion string    `json:"http_version,omitempty"` // with --http: "1.1", "2" or "3"
 	Error       string    `json:"error,omitempty"`
 	TLSVersion  string    `json:"tls_version,omitempty"`
 	CipherSuite string    `json:"cipher_suite,omitempty"`
@@ -57,7 +58,7 @@ type jsonCheck struct {
 }
 
 func (r result) toJSON() jsonResult {
-	j := jsonResult{Host: r.t.host, Port: r.t.port, Address: r.addr, IPVersion: ipVersion(r.addr)}
+	j := jsonResult{Host: r.t.host, Port: r.t.port, Address: r.addr, IPVersion: ipVersion(r.addr), HTTPVersion: r.t.proto}
 	if j.IPVersion == 0 { // no connection: report the forced family, if any
 		switch r.t.network {
 		case "tcp4":

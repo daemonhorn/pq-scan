@@ -14,8 +14,9 @@ import (
 
 func main() {
 	var (
-		hostsFile  = flag.String("f", "ssh-hosts", "file with hosts to scan, one per line (host[:port], default port 22)")
-		targetList = flag.String("target", "", "comma-separated hostnames, IPv4/IPv6 addresses (optionally :port) and CIDR prefixes to scan on port 22, instead of -f")
+		hostsFile  = flag.String("f", "ssh-hosts", "file with hosts to scan, one per line (host[:port])")
+		targetList = flag.String("target", "", "comma-separated hostnames, IPv4/IPv6 addresses (optionally :port) and CIDR prefixes to scan, instead of -f")
+		port       = flag.Int("port", 22, "port for targets that do not name their own (host:port still wins)")
 		conc       = flag.Int("c", 50, "number of concurrent scans")
 		timeout    = flag.Duration("t", 10*time.Second, "timeout per connection")
 		only4      = flag.Bool("4", false, "force IPv4 for all connections")
@@ -27,7 +28,7 @@ func main() {
 		cnsa2      = flag.Bool("cnsa-v2", false, "grade each server against NSA CNSA 2.0 (PP-26-4956)")
 	)
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: %s [-4|-6|--dual-stack] [--verbose] [--json] [--cnsa-v1] [--cnsa-v2] [-f ssh-hosts | -target host,addr,cidr,...] [-c N] [-t 10s]\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "usage: %s [-4|-6|--dual-stack] [--verbose] [--json] [--cnsa-v1] [--cnsa-v2] [-f ssh-hosts | -target host,addr,cidr,...] [--port 22] [-c N] [-t 10s]\n", os.Args[0])
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -37,7 +38,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(2)
 	}
-	targets, err := loadTargets(*hostsFile, *targetList, "22")
+	defaultPort, err := portString(*port)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(2)
+	}
+	targets, err := loadTargets(*hostsFile, *targetList, defaultPort)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(2)

@@ -16,14 +16,19 @@ type target struct {
 	host, port string
 	network    string // "" (OS/Go chooses, the default), "tcp4" or "tcp6"
 	tag        string // shown after the host in --dual-stack output: "v4" or "v6"
+	proto      string // --http version: "1.1", "2" or "3"; "" = not specified
 }
 
 // dialNetwork is the network passed to every dial for this target.
 func (t target) dialNetwork() string {
-	if t.network == "" {
-		return "tcp"
+	n := t.network
+	if n == "" {
+		n = "tcp"
 	}
-	return t.network
+	if t.proto == "3" { // QUIC
+		n = "udp" + strings.TrimPrefix(n, "tcp")
+	}
+	return n
 }
 
 func (t target) addr() string { return net.JoinHostPort(t.host, t.port) }
@@ -33,8 +38,12 @@ func (t target) String() string {
 	if strings.Contains(t.host, ":") { // IPv6 literal
 		hp = t.addr()
 	}
-	if t.tag != "" {
-		hp += " [" + t.tag + "]"
+	tags := t.tag
+	if t.proto != "" {
+		tags = strings.TrimSpace(tags + " h" + strings.TrimSuffix(t.proto, ".1"))
+	}
+	if tags != "" {
+		hp += " [" + tags + "]"
 	}
 	return hp
 }
@@ -154,6 +163,9 @@ type hello struct {
 	groups       []tls.CurveID
 	minV, maxV   uint16
 	cipherSuites []uint16 // TLS 1.0-1.2 only; TLS 1.3 suites are not configurable in Go
+	// main marks the scan's own handshakes, which offer only the --http
+	// version asked for. The other probes ask about the port as a whole.
+	main bool
 }
 
 // rawGroupProbe is the outcome of one groupProbe.
@@ -210,12 +222,18 @@ func (s *scanner) handshake(ctx context.Context, t target, h hello) probe {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
+	if t.proto == "3" && h.maxV != 0 && h.maxV < tls.VersionTLS13 {
+		return probe{err: errQUICLegacy}
+	}
 	cfg := &tls.Config{
 		InsecureSkipVerify: true, // chain is verified separately, see verify()
 		MinVersion:         tls.VersionTLS10,
 		CurvePreferences:   h.groups,
 		CipherSuites:       h.cipherSuites,
 		NextProtos:         []string{"h2", "http/1.1"},
+	}
+	if h.main && t.proto != "" {
+		cfg.NextProtos = []string{alpnID(t.proto)}
 	}
 	if h.minV != 0 {
 		cfg.MinVersion = h.minV
@@ -226,14 +244,14 @@ func (s *scanner) handshake(ctx context.Context, t target, h hello) probe {
 	if net.ParseIP(t.host) == nil {
 		cfg.ServerName = t.host
 	}
-	d := &tls.Dialer{NetDialer: &net.Dialer{}, Config: cfg}
-	conn, err := d.DialContext(ctx, t.dialNetwork(), t.addr())
+	st, addr, err := dialTLS(ctx, t, cfg)
+	if h.main {
+		err = requireHTTP(t.proto, st.NegotiatedProtocol, err)
+	}
 	if err != nil {
 		return probe{err: err, took: time.Since(start)}
 	}
-	defer conn.Close()
-	st := conn.(*tls.Conn).ConnectionState()
-	return probe{state: &st, took: time.Since(start), addr: remoteIP(conn)}
+	return probe{state: &st, took: time.Since(start), addr: addr}
 }
 
 func (s *scanner) scan(ctx context.Context, t target) result {
@@ -241,14 +259,14 @@ func (s *scanner) scan(ctx context.Context, t target) result {
 
 	// Probe 1: offer ONLY post-quantum groups. A successful handshake means
 	// the server selected one of them; ConnectionState.CurveID says which.
-	r.pqProbe = s.handshake(ctx, t, hello{groups: allPQGroups})
+	r.pqProbe = s.handshake(ctx, t, hello{groups: allPQGroups, main: true})
 	final := r.pqProbe
 	if final.ok() {
 		r.pq = true
 		r.pqGroup = final.state.CurveID
 	} else {
 		// Probe 2: default groups, to learn the version.
-		c := s.handshake(ctx, t, hello{})
+		c := s.handshake(ctx, t, hello{main: true})
 		r.classic = &c
 		final = c
 	}

@@ -194,8 +194,17 @@ func parsePrefix(item string) (netip.Prefix, error) {
 	return p, nil
 }
 
+// portString validates --port.
+func portString(n int) (string, error) {
+	if n < 1 || n > 65535 {
+		return "", fmt.Errorf("--port: %d is not a port number (1-65535)", n)
+	}
+	return strconv.Itoa(n), nil
+}
+
 // loadTargets returns the targets named by -target, or read from the -f
-// hosts file. The two options are mutually exclusive.
+// hosts file. The two options are mutually exclusive. port is used for every
+// target that does not name its own.
 func loadTargets(hostsFile, targetList, port string) (iter.Seq[target], error) {
 	set := map[string]bool{}
 	flag.Visit(func(f *flag.Flag) { set[f.Name] = true })
@@ -210,7 +219,7 @@ func loadTargets(hostsFile, targetList, port string) (iter.Seq[target], error) {
 		return nil, err
 	}
 	defer f.Close()
-	ts, err := parseHosts(f)
+	ts, err := parseHosts(f, port)
 	if err != nil {
 		return nil, err
 	}

@@ -25,12 +25,16 @@ bin/tlsscan                     # scans ./tls-hosts
 bin/tlsscan --verbose           # multi-line detail per host
 bin/tlsscan -f hosts.txt -CAfile ca.pem -c 100 -t 5s
 bin/tlsscan -target example.com,192.0.2.10,198.51.100.0/28,2001:db8::/124   # instead of a file
+bin/tlsscan -target example.com --port 8443          # another port
+bin/tlsscan -target cloudflare.com --http 1,2,3      # HTTP/1.1, HTTP/2 and HTTP/3 (QUIC), one line each
 ```
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `-f` | `tls-hosts` | hosts file, one `host` or `host:port` per line; `#` comments allowed |
-| `-target` | none | comma-separated hostnames, IPv4/IPv6 addresses (each optionally `:port`) and CIDR prefixes to scan (default port 443), instead of `-f` (mutually exclusive). See below |
+| `-target` | none | comma-separated hostnames, IPv4/IPv6 addresses (each optionally `:port`) and CIDR prefixes to scan, instead of `-f` (mutually exclusive). See below |
+| `--port` | 443 | port for every target that does not name its own, from `-f` or `-target`; an explicit `host:port` wins |
+| `--http` | off | comma-separated HTTP versions to test, one line per host per version: `1` (or `1.1`), `2`, `3` (see below) |
 | `-CAfile` | OS trust store | PEM bundle of trusted roots; **replaces** the OS store |
 | `-c` | 50 | concurrent scans |
 | `-t` | 10s | timeout per handshake |
@@ -64,7 +68,7 @@ from <https://curl.se/ca/cacert.pem>). With `-CAfile`, every platform uses Go's 
 
 `-target` scans the named targets instead of the hosts file. Each comma-separated item is a hostname, an IPv4 or
 IPv6 address, or a CIDR prefix. Hostnames and addresses may carry a port (`example.com:8443`, `192.0.2.1:8443`,
-`[2001:db8::1]:8443`); otherwise, and for every address in a prefix, port 443 is used. Prefixes expand to every
+`[2001:db8::1]:8443`); otherwise, and for every address in a prefix, the `--port` value (default 443) is used. Prefixes expand to every
 address in them, except that IPv4 prefixes shorter than /31 skip the network and broadcast addresses. Host bits
 are ignored (`10.0.0.7/24` scans `10.0.0.0/24`) and duplicates (including overlapping prefixes) are dropped.
 IPv4 prefixes are limited to a /16. IPv6 prefixes are not limited: a /48 works, and its addresses are generated
@@ -73,9 +77,42 @@ as the scan goes, so memory stays flat, but a /48 holds 2^80 addresses and will 
 No SNI is sent to an IP address, and the certificate is checked against the address, so most public servers
 report `CERT=INVALID (hostname mismatch)`. `--ech` reports nothing for IP targets because there is no DNS name to look up.
 
+### HTTP versions: `--http`
+
+Without `--http`, each host gets one TLS-over-TCP handshake that offers both `h2` and `http/1.1`, and the server
+picks. `--http` tests the versions you name instead, one line per host per version:
+
+```
+cloudflare.com:443 [h1]   TLS1.3  PQ=yes (X25519MLKEM768)  CERT=ok
+cloudflare.com:443 [h2]   TLS1.3  PQ=yes (X25519MLKEM768)  CERT=ok
+cloudflare.com:443 [h3]   TLS1.3  PQ=yes (X25519MLKEM768)  CERT=ok
+github.com:443 [h3]       ERROR no QUIC response (UDP timeout)
+```
+
+| Value | Transport | Counts as offered when |
+|---|---|---|
+| `1` / `1.1` | TLS over TCP | the handshake succeeds offering only `http/1.1` (a server that ignores ALPN speaks HTTP/1.1) |
+| `2` | TLS over TCP | the server selects `h2`; otherwise `ERROR HTTP/2 not offered (ALPN)` |
+| `3` | **QUIC over UDP** | a QUIC v1 handshake completes with ALPN `h3` |
+
+No HTTP request is sent. PQ, certificate, `--ech` and `--cnsa-v*` results are reported for each line, and a server
+can differ between TCP and UDP (for example, accept ML-KEM-1024 or AES-256 on one only). Notes on HTTP/3:
+
+- UDP port 443 (or `--port`) must be open both ways. A host without HTTP/3, or a firewall dropping UDP, shows as a
+  timeout, which takes the full `-t`. Over a large host list, expect many; a shorter `-t` helps.
+- `Alt-Svc` and the DNS HTTPS record are not consulted: the port you give is the port tried.
+- A hostname is tried at one address (IPv4 preferred unless `-6` or `--dual-stack`), without the fallback to other
+  addresses that TCP connections have.
+- QUIC carries TLS 1.3 only, so the CNSA `ver` check passes without probing TLS 1.0/1.1.
+- With `1` or `2`, the ALPN restriction applies to the handshakes that produce the line; the CNSA and ECH probes
+  describe the TCP port as a whole.
+
+The QUIC implementation is `golang.org/x/net/quic` (vendored), which its authors still describe as a work in
+progress. The ClientHello probes Go cannot express are sent in hand-built QUIC Initial packets (`quicprobe.go`).
+
 ### IP family: `-4`, `-6`, `--dual-stack`
 
-By default nothing is forced: the OS and Go's dialer choose the address family. `-4` / `-6` dial `tcp4` / `tcp6` for
+By default nothing is forced: the OS and Go's dialer choose the address family. `-4` / `-6` dial `tcp4` / `tcp6` (`udp4` / `udp6` for HTTP/3) for
 **every** probe of a host (handshakes, the CNSA raw ClientHello probe, the ECH handshake), so all results describe one family.
 `--dual-stack` scans each hostname twice and tags the lines:
 
@@ -115,7 +152,7 @@ Certificate trust is not checked in the ECH handshake; `CERT=` covers that.
 
 `bin/tlsscan --json --cnsa-v2 | jq -c 'select(.cnsa_v2.overall=="FAIL") | .host'`
 
-Fields: `host`, `port`, `error` (only when no handshake succeeded), `tls_version`, `cipher_suite`, `alpn`,
+Fields: `host`, `port`, `http_version` (with `--http`: `1.1`, `2` or `3`), `error` (only when no handshake succeeded), `tls_version`, `cipher_suite`, `alpn`,
 `pq{supported,group,hello_retry_only}`, `ech{status,advertised,enabled,public_name,configs[],retry_configs_offered,error}` (with `--ech`), `cert{valid,error,subject,issuer,not_before,not_after,key_algorithm,signature_algorithm,san_count,chain_sent,verified_chain_length}`
 and, with `--cnsa-v1` / `--cnsa-v2`, `cnsa_v1` / `cnsa_v2` `{overall,checks[{name,grade,note}]}`. Inapplicable fields are omitted.
 
@@ -152,7 +189,7 @@ google.com:443   TLS1.3  PQ=yes (X25519MLKEM768)  CERT=ok  CNSA1=FAIL[ver,kex,gr
 | `cert` (§3, §4, App.) | whole chain: RSA >= 3072 or ECDSA P-384 with SHA-384 passes; RSA-2048, P-521 or SHA-512 warns; P-256, Ed25519, DSA, SHA-256 fail; ML-DSA-87 and composite ML-DSA-87 warn (outside CNSA 1.0) | **ML-DSA-87** passes; composite ML-DSA-87 (e.g. `MLDSA87-ECDSA-P384-SHA512`) and classical RSA >= 3072 / P-384 / P-521 with SHA-384/512 warn (CNSA 2.0 specifies ML-DSA-87 alone); weaker fails |
 
 A host's overall grade is its worst check; the column lists the checks at that grade.
-Probes that time out are graded WARN ("inconclusive"), not FAIL.
+Probes that time out, or that a QUIC server closes without a TLS alert, are graded WARN ("inconclusive"), not FAIL.
 
 Not checked (organizational, or not observable from a remote handshake): inventory, IPsec/SSH/Wi-Fi,
 code signing, vendor engagement, mitigation plans, isolation, live traffic detection; FFDHE group
@@ -186,4 +223,4 @@ minimal ClientHello (`cmd/tlsscan/rawprobe.go`) and reads the suite from the pla
 
 ## Tests
 
-`go test ./...` runs local TLS servers (TLS 1.2, TLS 1.3 with/without PQ, expired and untrusted certs) and CNSA grading cases. One test uses `openssl s_server` for TLS 1.0/1.1 (skipped if absent), because Go 1.27 servers cannot speak them.
+`go test ./...` runs local TLS and QUIC servers (TLS 1.2, TLS 1.3 with/without PQ, expired and untrusted certs, HTTP/1.1, 2 and 3) and CNSA grading cases. One test uses `openssl s_server` for TLS 1.0/1.1 (skipped if absent), because Go 1.27 servers cannot speak them.

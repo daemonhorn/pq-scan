@@ -103,6 +103,7 @@ func inconclusive(err error) bool {
 	var ne net.Error
 	var oe *net.OpError
 	return errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, errQUICClosed) ||
 		(errors.As(err, &ne) && ne.Timeout()) ||
 		(errors.As(err, &oe) && oe.Op == "dial")
 }
@@ -234,8 +235,12 @@ func (s *scanner) cnsaSuite(ctx context.Context, t target, r *result, rep *cnsaR
 			return
 		}
 		_, others, err := suiteProbe(ctx, t, []uint16{suiteAES128GCM, suiteChaCha20}, s.timeout)
-		if err == nil && others {
+		switch {
+		case err == nil && others:
 			rep.add("suite", gWarn, "TLS_AES_256_GCM_SHA384 accepted, but AES-128/ChaCha20 also enabled")
+			return
+		case err != nil && inconclusive(err):
+			rep.add("suite", gWarn, "AES-128/ChaCha20 probe inconclusive: %s", shortErr(err))
 			return
 		}
 		rep.add("suite", gPass, "only TLS_AES_256_GCM_SHA384 accepted")
