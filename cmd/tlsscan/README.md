@@ -153,7 +153,7 @@ Certificate trust is not checked in the ECH handshake; `CERT=` covers that.
 `bin/tlsscan --json --cnsa-v2 | jq -c 'select(.cnsa_v2.overall=="FAIL") | .host'`
 
 Fields: `host`, `port`, `http_version` (with `--http`: `1.1`, `2` or `3`), `error` (only when no handshake succeeded), `tls_version`, `cipher_suite`, `alpn`,
-`pq{supported,group,hello_retry_only}`, `ech{status,advertised,enabled,public_name,configs[],retry_configs_offered,error}` (with `--ech`), `handshake_incomplete` and `cert_warning` (see `CERT=WARN` above), `cert{valid,error,subject,issuer,not_before,not_after,key_algorithm,signature_algorithm,san_count,chain_sent,verified_chain_length}`
+`pq{supported,group,hello_retry_only}`, `ech{status,advertised,enabled,public_name,configs[],retry_configs_offered,error}` (with `--ech`), `handshake_incomplete` and `cert_warning` (see "Servers Go cannot handshake with"), `cert{valid,error,subject,issuer,not_before,not_after,key_algorithm,signature_algorithm,san_count,chain_sent,verified_chain_length}`
 and, with `--cnsa-v1` / `--cnsa-v2`, `cnsa_v1` / `cnsa_v2` `{overall,checks[{name,grade,note}]}`. Inapplicable fields are omitted.
 
 ## How it works
@@ -167,27 +167,36 @@ and, with `--cnsa-v1` / `--cnsa-v2`, `cnsa_v1` / `cnsa_v2` `{overall,checks[{nam
    with `hello_retry_only` in JSON, though no handshake is completed. The obsolete Kyber draft groups
    `0x6399`/`0x639A` are not probed.
 4. **Fallback:** if the server answers Go's ClientHello with `handshake_failure`, hand-built ClientHellos are tried
-   (see below). Only if those get no TLS 1.3 reply either is the host reported as `ERROR`.
+   (see [Servers Go cannot handshake with](#servers-go-cannot-handshake-with)). Only if those get no TLS 1.3 reply
+   either is the host reported as `ERROR`.
 5. Handshakes skip Go's built-in verification; the chain and host name are verified afterwards, so a bad certificate never hides the version/PQ result. Each line reports both.
 
-### Servers Go cannot handshake with: `CERT=WARN`
+### Servers Go cannot handshake with
 
 Go 1.27 leaves ML-DSA out of the `signature_algorithms_cert` extension to work around faulty middleboxes
 ([go.dev/issue/82536](https://go.dev/issue/82536)). A server that enforces that list and has an ML-DSA certificate
-chain therefore refuses every Go handshake, as `test.openquantumsafe.org:6357` does. `tlsscan` then reports what the
-server's replies to its own ClientHellos show:
+chain therefore refuses every Go handshake, as OpenSSL-based servers do (for example
+`test.openquantumsafe.org:6357`). `tlsscan` then probes the server with its own ClientHellos and, over TCP,
+**decrypts the certificate with its own TLS 1.3 handshake** (`handshake.go`):
 
 ```
-test.openquantumsafe.org:6357  TLS1.3  PQ=yes (MLKEM1024)  CERT=WARN (not checked: Go cannot complete the handshake)
+test.openquantumsafe.org:6357  TLS1.3  PQ=yes (MLKEM1024)  CERT=INVALID (untrusted issuer)
 ```
 
-- TLS version, PQ group and cipher suite are real, but come from the server's first reply: no handshake is completed.
-- **The certificate is not seen**, so it is neither verified nor graded. It may be invalid or expired. Check it with
-  another client, for example `openssl s_client -groups MLKEM1024 -CAfile ca.pem -connect host:port` (OpenSSL 3.5+).
-- With `--http`, the line adds `ALPN=unconfirmed`: the server agrees to an HTTP version later in the handshake.
-- CNSA key exchange, group and cipher suite checks use hand-built probes; the `cert` check is WARN.
+- The handshake goes as far as the server's `CertificateVerify`, whose signature is checked, so the server has shown
+  it holds the certificate's key. The chain is then verified and graded like any other. The connection is closed
+  without being completed, and no application data is sent.
+- Key exchange can be computed for X25519, P-256/384/521, `X25519MLKEM768`, `SecP256r1MLKEM768`,
+  `SecP384r1MLKEM1024`, `MLKEM768` and `MLKEM1024`. Signatures can be checked for ECDSA, RSA-PSS, Ed25519 and ML-DSA.
+- `--verbose` says `source: tlsscan's own TLS 1.3 handshake`; JSON has `handshake_incomplete: true`.
+- CNSA key exchange, group and cipher suite checks use hand-built probes.
 - `--ech` cannot test acceptance, so a host that advertises ECH shows `ECH=failed`.
-- JSON has `handshake_incomplete: true` and `cert_warning`, with no `cert` object.
+
+**`CERT=WARN (not checked: Go cannot complete the handshake)`** means the certificate could not be read: over HTTP/3
+(QUIC is not implemented here), with a group or signature scheme not listed above (for example `MLKEM1024X448`,
+composite ML-DSA or SLH-DSA), or if the server asks for a second ClientHello. `--verbose` gives the reason. The
+certificate is then neither verified nor graded (the CNSA `cert` check is WARN), JSON has `cert_warning` and no `cert`
+object, and with `--http` the line adds `ALPN=unconfirmed`.
 
 The same fallback covers a server whose only key exchange groups are ones Go cannot offer.
 

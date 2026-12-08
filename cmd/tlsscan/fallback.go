@@ -5,7 +5,8 @@ package main
 // (https://go.dev/issue/82536), so a server that enforces that list and has an
 // ML-DSA chain answers handshake_failure. The hand-built ClientHello
 // (rawprobe.go) does not send the extension. Its reply names the cipher suite
-// and group; the certificate stays encrypted without a full handshake.
+// and group; handshake.go then handshakes far enough to read the certificate
+// (over TCP only).
 
 import (
 	"context"
@@ -15,7 +16,7 @@ import (
 	"strings"
 )
 
-// certNotChecked is shown in place of a certificate verdict.
+// certNotChecked is shown in place of a certificate verdict when it was not read.
 const certNotChecked = "not checked: Go cannot complete the handshake"
 
 // errGroupRefused is a hand-built group probe the server turned down.
@@ -29,8 +30,8 @@ func handshakeRefused(err error) bool {
 }
 
 // fallback fills r from the server's replies to hand-built ClientHellos,
-// offering post-quantum groups first. It reports false, leaving r alone, if
-// those get no TLS 1.3 answer either.
+// offering post-quantum groups first, and from tlsscan's own handshake. It
+// reports false, leaving r alone, if the hellos get no TLS 1.3 answer either.
 func (s *scanner) fallback(ctx context.Context, t target, r *result) bool {
 	suites := []uint16{suiteAES128GCM, suiteAES256GCM, suiteChaCha20}
 	pq := append(slices.Clone(allPQGroups), extraPQGroups...)
@@ -51,10 +52,39 @@ func (s *scanner) fallback(ctx context.Context, t target, r *result) bool {
 			if isPQ(id) {
 				r.pq, r.pqGroup, r.pqHRR = true, id, true
 			}
+			s.readCertificate(ctx, t, r, id, suites)
 			return true
 		}
 	}
 	return false
+}
+
+// readCertificate completes enough of a handshake on group to record the
+// certificate and ALPN protocol, or why they could not be read. It sets r.err
+// if the server turns out not to offer the --http version asked for.
+func (s *scanner) readCertificate(ctx context.Context, t target, r *result, group tls.CurveID, suites []uint16) {
+	if t.proto == "3" {
+		r.certUnread = errors.New("tlsscan does not read certificates over QUIC")
+		return
+	}
+	f, err := readServerFlight(ctx, t, group, suites, s.timeout)
+	// requireHTTP changes err only when the server refused or omitted ALPN.
+	if herr := requireHTTP(t.proto, f.alpn, err); herr != err {
+		r.err = herr
+		return
+	}
+	if err != nil {
+		r.certUnread = err
+		return
+	}
+	r.cipher = tls.CipherSuiteName(f.suite)
+	r.addr = f.addr
+	r.alpn = f.alpn
+	r.certChain = f.chain
+	r.certErr, r.verifiedChain = s.verify(t, f.chain)
+	if f.proofErr != nil {
+		r.certErr, r.verifiedChain = f.proofErr, nil
+	}
 }
 
 // tryGroups asks whether the server accepts one of groups: with a Go handshake

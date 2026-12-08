@@ -104,15 +104,39 @@ func buildClientHello(host string, suites, groups []uint16, x25519Share bool) ([
 	if err != nil {
 		return nil, err
 	}
-	rec := []byte{0x16, 0x03, 0x01}
-	rec = binary.BigEndian.AppendUint16(rec, uint16(len(hs)))
-	return append(rec, hs...), nil
+	return handshakeRecord(hs), nil
 }
 
-// clientHelloMessage is the ClientHello handshake message itself. A non-nil
-// quicSCID builds the QUIC form: empty session ID, ALPN h3 and transport
-// parameters carrying that source connection ID (RFC 9001 §8).
+// handshakeRecord wraps a first-flight handshake message in a TLS record.
+func handshakeRecord(msg []byte) []byte {
+	rec := []byte{0x16, 0x03, 0x01}
+	rec = binary.BigEndian.AppendUint16(rec, uint16(len(msg)))
+	return append(rec, msg...)
+}
+
+// clientHelloMessage is the ClientHello handshake message of the probes. A
+// non-nil quicSCID builds the QUIC form, which offers ALPN h3.
 func clientHelloMessage(host string, suites, groups []uint16, x25519Share bool, quicSCID []byte) ([]byte, error) {
+	var ks []byte // KeyShareClientHello.client_shares
+	if x25519Share {
+		share := make([]byte, 32) // any 32 bytes is a valid X25519 public value
+		if _, err := rand.Read(share); err != nil {
+			return nil, err
+		}
+		ks = append([]byte{0x00, 0x1d, 0x00, 0x20}, share...)
+	}
+	var alpn []string
+	if quicSCID != nil {
+		alpn = []string{"h3"}
+	}
+	return encodeClientHello(host, suites, groups, ks, alpn, quicSCID)
+}
+
+// encodeClientHello builds a TLS 1.3-only ClientHello message carrying the
+// encoded key share entries ks. A non-nil quicSCID gives the QUIC form: empty
+// session ID and transport parameters with that source connection ID
+// (RFC 9001 §8). It never sends signature_algorithms_cert.
+func encodeClientHello(host string, suites, groups []uint16, ks []byte, alpn []string, quicSCID []byte) ([]byte, error) {
 	u16 := func(b []byte, v uint16) []byte { return binary.BigEndian.AppendUint16(b, v) }
 	ext := func(typ uint16, body []byte) []byte {
 		b := u16(nil, typ)
@@ -122,8 +146,7 @@ func clientHelloMessage(host string, suites, groups []uint16, x25519Share bool, 
 
 	random := make([]byte, 32)
 	sid := make([]byte, 32)
-	share := make([]byte, 32) // any 32 bytes is a valid X25519 public value
-	for _, b := range [][]byte{random, sid, share} {
+	for _, b := range [][]byte{random, sid} {
 		if _, err := rand.Read(b); err != nil {
 			return nil, err
 		}
@@ -140,23 +163,23 @@ func clientHelloMessage(host string, suites, groups []uint16, x25519Share bool, 
 		g = u16(g, id)
 	}
 	exts = append(exts, ext(10, g)...)
-	sigs := []uint16{0x0403, 0x0503, 0x0603, 0x0804, 0x0805, 0x0806, 0x0401, 0x0501, 0x0601, 0x0904, 0x0905, 0x0906}
+	sigs := []uint16{0x0403, 0x0503, 0x0603, 0x0804, 0x0805, 0x0806, 0x0807, 0x0401, 0x0501, 0x0601, 0x0904, 0x0905, 0x0906}
 	sg := u16(nil, uint16(2*len(sigs)))
 	for _, id := range sigs {
 		sg = u16(sg, id)
 	}
 	exts = append(exts, ext(13, sg)...)
 	exts = append(exts, ext(43, []byte{2, 0x03, 0x04})...) // supported_versions: TLS 1.3 only
-	var ks []byte                                          // KeyShareClientHello.client_shares
-	if x25519Share {
-		ks = u16(nil, 0x001d)
-		ks = u16(ks, 32)
-		ks = append(ks, share...)
-	}
 	exts = append(exts, ext(51, append(u16(nil, uint16(len(ks))), ks...))...)
+	if len(alpn) > 0 {
+		var list []byte
+		for _, p := range alpn {
+			list = append(append(list, byte(len(p))), p...)
+		}
+		exts = append(exts, ext(16, append(u16(nil, uint16(len(list))), list...))...)
+	}
 	if quicSCID != nil {
 		sid = nil
-		exts = append(exts, ext(16, []byte{0, 3, 2, 'h', '3'})...) // ALPN
 		// quic_transport_parameters: initial_max_streams_uni (0x09) = 3, which
 		// HTTP/3 requires, and initial_source_connection_id (0x0f).
 		params := []byte{0x09, 0x01, 0x03, 0x0f, byte(len(quicSCID))}
@@ -189,7 +212,9 @@ type serverHello struct {
 	suite uint16
 	hrr   bool
 	group uint16 // key_share group (selected_group in an HRR); 0 if absent
-	addr  string // IP address it came from; set by exchangeHello
+	// keyShare is the server's key_exchange value (ServerHello only).
+	keyShare []byte
+	addr     string // IP address it came from; set by exchangeHello
 }
 
 // readServerHello reads the first record. alert=true means the server
@@ -249,6 +274,9 @@ func parseServerHello(b []byte) (serverHello, error) {
 		}
 		if typ == 51 && l >= 2 { // key_share: selected_group (HRR) or KeyShareEntry
 			sh.group = binary.BigEndian.Uint16(b[i : i+2])
+			if l >= 4 && int(binary.BigEndian.Uint16(b[i+2:i+4])) == l-4 {
+				sh.keyShare = b[i+4 : i+l]
+			}
 		}
 		i += l
 	}

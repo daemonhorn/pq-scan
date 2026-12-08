@@ -65,13 +65,13 @@ func (r result) summary() string {
 	}
 	cert := "CERT=ok"
 	switch {
-	case r.goErr != nil:
+	case r.certUnread != nil:
 		cert = "CERT=WARN (" + certNotChecked + ")"
 	case r.certErr != nil:
 		cert = "CERT=INVALID (" + shortErr(r.certErr) + ")"
 	}
 	line := fmt.Sprintf("%-32s %-7s %-34s %s", r.t, versionName(r.version), pq, cert)
-	if r.goErr != nil && r.t.proto != "" {
+	if r.certUnread != nil && r.t.proto != "" {
 		line += "  ALPN=unconfirmed" // the HTTP version is only agreed later in the handshake
 	}
 	if r.ech != nil {
@@ -106,8 +106,13 @@ func (r result) verbose() string {
 	switch {
 	case r.goErr != nil:
 		fmt.Fprintf(&b, "    handshake:     not completed; Go's ClientHello got: %s\n", shortErr(r.goErr))
-		fmt.Fprintf(&b, "    source:        the server's replies to hand-built ClientHellos\n")
-		fmt.Fprintf(&b, "    cert warning:  %s (a known cause is an ML-DSA chain, see go.dev/issue/82536)\n", certNotChecked)
+		if r.certUnread != nil {
+			fmt.Fprintf(&b, "    source:        the server's replies to hand-built ClientHellos\n")
+			fmt.Fprintf(&b, "    cert warning:  %s\n", certNotChecked)
+			fmt.Fprintf(&b, "    reason:        %s\n", shortErr(r.certUnread))
+		} else {
+			fmt.Fprintf(&b, "    source:        tlsscan's own TLS 1.3 handshake (a known cause is an ML-DSA chain, see go.dev/issue/82536)\n")
+		}
 	case r.pq && !r.pqHRR:
 		fmt.Fprintf(&b, "    pq probe:      server selected %s (%v)\n", groupName(r.pqGroup), r.pqProbe.took.Round(time.Millisecond))
 	default:
@@ -135,7 +140,7 @@ func (r result) verbose() string {
 		fmt.Fprintf(&b, "    chain sent:    %d certs\n", len(r.certChain))
 	}
 	switch {
-	case r.goErr != nil: // warned above
+	case r.certUnread != nil: // warned above
 	case r.certErr != nil:
 		fmt.Fprintf(&b, "    cert error:    %v\n", r.certErr)
 	default:

@@ -347,7 +347,7 @@ func gradeSig(alg x509.SignatureAlgorithm, p profile) (grade, string) {
 // cnsaCert grades the verified chain (or the presented chain when it does not
 // verify). The self-signature of a self-signed root is not graded.
 func cnsaCert(r *result, rep *cnsaReport) {
-	if r.goErr != nil {
+	if r.certUnread != nil {
 		rep.add("cert", gWarn, certNotChecked)
 		return
 	}
@@ -362,11 +362,15 @@ func cnsaCert(r *result, rep *cnsaReport) {
 	worst, note := gPass, ""
 	leafDesc := ""
 	for i, c := range chain {
+		// Go cannot check a self-signature it does not know (composite ML-DSA,
+		// SLH-DSA); fall back to issuer == subject for those.
+		selfSigned := i == len(chain)-1 && (c.CheckSignatureFrom(c) == nil ||
+			c.SignatureAlgorithm == x509.UnknownSignatureAlgorithm && bytes.Equal(c.RawIssuer, c.RawSubject))
 		role := "intermediate"
 		switch {
 		case i == 0:
 			role = "leaf"
-		case i == len(chain)-1:
+		case selfSigned:
 			role = "root"
 		}
 		kg, kn := gradeCertKey(c, rep.profile)
@@ -376,10 +380,7 @@ func cnsaCert(r *result, rep *cnsaReport) {
 		if kg > worst {
 			worst, note = kg, role+" key: "+kn
 		}
-		// Go cannot check a self-signature it does not know (composite ML-DSA,
-		// SLH-DSA); fall back to issuer == subject for those.
-		if i == len(chain)-1 && (c.CheckSignatureFrom(c) == nil ||
-			c.SignatureAlgorithm == x509.UnknownSignatureAlgorithm && bytes.Equal(c.RawIssuer, c.RawSubject)) {
+		if selfSigned {
 			continue // self-signed root
 		}
 		if sg, sn := gradeCertSig(c, rep.profile); sg > worst {

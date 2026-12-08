@@ -204,8 +204,10 @@ type result struct {
 	cnsa1, cnsa2  *cnsaReport         // set with --cnsa-v1 / --cnsa-v2
 	ech           *echInfo            // set with --ech
 	// goErr is set when Go's handshake was refused and the result comes from
-	// fallback(); the certificate was then not seen.
+	// fallback().
 	goErr error
+	// certUnread says why fallback() could not read the certificate.
+	certUnread error
 }
 
 type scanner struct {
@@ -278,6 +280,9 @@ func (s *scanner) scan(ctx context.Context, t target) result {
 		s.readState(ctx, t, &r, final)
 	case handshakeRefused(final.err) && s.fallback(ctx, t, &r):
 		r.goErr = final.err
+		if r.err != nil {
+			return r
+		}
 	default:
 		r.err = final.err
 		return r

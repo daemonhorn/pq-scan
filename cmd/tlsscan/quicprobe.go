@@ -40,11 +40,7 @@ type initialProtection struct {
 // newInitialProtection derives the "client in" or "server in" keys.
 func newInitialProtection(dcid []byte, side string) (p initialProtection, err error) {
 	expand := func(secret []byte, label string, n int) []byte {
-		info := binary.BigEndian.AppendUint16(nil, uint16(n))
-		info = append(info, byte(len("tls13 ")+len(label)))
-		info = append(append(info, "tls13 "...), label...)
-		info = append(info, 0) // empty context
-		out, e := hkdf.Expand(sha256.New, secret, string(info), n)
+		out, e := expandLabel(sha256.New, secret, label, nil, n)
 		err = errors.Join(err, e)
 		return out
 	}
