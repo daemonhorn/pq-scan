@@ -14,9 +14,9 @@ import (
 
 func main() {
 	var (
-		hostsFile  = flag.String("f", "ssh-hosts", "file with hosts to scan, one per line (host[:port])")
-		targetList = flag.String("target", "", "comma-separated hostnames, IPv4/IPv6 addresses (optionally :port) and CIDR prefixes to scan, instead of -f")
-		port       = flag.Int("port", 22, "port for targets that do not name their own (host:port still wins)")
+		hostsFile  = flag.String("f", "ssh-hosts", "file with hosts to scan, one per line (host, or \"host --port N\")")
+		targetList = flag.String("target", "", "comma-separated hostnames, IPv4/IPv6 addresses and CIDR prefixes to scan, instead of -f")
+		port       = flag.Int("port", 22, "port to scan; a hosts-file line may set its own with \"host --port N\"")
 		conc       = flag.Int("c", 50, "number of concurrent scans")
 		timeout    = flag.Duration("t", 10*time.Second, "timeout per connection")
 		only4      = flag.Bool("4", false, "force IPv4 for all connections")

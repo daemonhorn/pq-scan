@@ -1,5 +1,5 @@
 # Top 1000 sites from the Tranco list (https://tranco-list.eu), fetched 2026-12-02.
-# One host per line; optional :port (default 443). Lines starting with # are ignored.
+# One host per line, optionally followed by "--port N" (default 443). Lines starting with # are ignored.
 # Pruned 2026-12-02: removed 266 of 1000 hosts that never completed a TCP connection
 # over IPv4 or IPv6 in 3 runs (no DNS record, timeouts, refusals). See tls-hosts.removed for the list.
 # Hosts that connect but reset or send a TLS alert are kept: they are reachable.
@@ -744,8 +744,8 @@ test.openquantumsafe.org
 kms-fips.us-east-1.amazonaws.com
 # ML-DSA-87 certificate with MLKEM1024 only, added 2026-12-06. Its test root is private, so the OS trust
 # store reports CERT=INVALID.
-test.openquantumsafe.org:6357
+test.openquantumsafe.org --port 6357
 # pq-scan test endpoints (testenv/setup.sh): 1443 is CNSA 1.0, 2443 is CNSA 2.0. Their test roots are private,
 # so the OS trust store reports CERT=INVALID; use -CAfile testenv/debian.nullcore.com-ca.pem.
-debian.nullcore.com:1443
-debian.nullcore.com:2443
+debian.nullcore.com --port 1443
+debian.nullcore.com --port 2443

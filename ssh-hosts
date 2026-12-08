@@ -1,4 +1,4 @@
-# Public SSH endpoints to scan with sshscan. One host per line; optional :port (default 22).
+# Public SSH endpoints to scan with sshscan. One host per line, optionally followed by "--port N" (default 22).
 # Lines starting with # are ignored.
 github.com
 gitlab.com
@@ -7,4 +7,4 @@ codeberg.org
 git.sr.ht
 ssh.dev.azure.com
 # pq-scan test endpoint (testenv/setup.sh): post-quantum key exchange only, no logins.
-debian.nullcore.com:2222
+debian.nullcore.com --port 2222

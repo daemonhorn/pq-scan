@@ -40,7 +40,7 @@ both accept ML-KEM-1024 (`SecP384r1MLKEM1024`) and negotiate TLS 1.3. Both still
 they also accept `X25519MLKEM768`, and their certificates are ECDSA P-256 and RSA-2048, not ML-DSA-87.
 No public host passed either CNSA version in the scan that found them, so these are near-misses, not passing examples.
 
-A third entry, `test.openquantumsafe.org:6357` (added 2026-12-06), accepts only `MLKEM1024` and has an ML-DSA-87
+A third entry, `test.openquantumsafe.org --port 6357` (added 2026-12-06), accepts only `MLKEM1024` and has an ML-DSA-87
 server certificate. Go cannot complete a handshake with it, so `tlsscan` reads the certificate with its
 [own handshake](cmd/tlsscan/README.md#servers-go-cannot-handshake-with). It reports `CERT=INVALID (untrusted issuer)`
 (its test root is private, and had expired on 2026-11-30) and `CNSA2=FAIL[cert]`: its intermediate certificate is

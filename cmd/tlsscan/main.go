@@ -12,7 +12,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"net"
 	"os"
 	"runtime"
 	"strings"
@@ -160,13 +159,13 @@ func (r result) verbose() string {
 	return b.String()
 }
 
-// parseHosts reads one host per line: "host" or "host:port" or "[v6]:port".
-// Blank lines and '#' comments (whole-line or trailing) are ignored. A host
-// without a port gets port.
+// parseHosts reads one host per line, "host" or "host --port N". Blank lines
+// and '#' comments (whole-line or trailing) are ignored. A URL scheme
+// and trailing slash are dropped.
 func parseHosts(f *os.File, port string) ([]target, error) {
 	var out []target
 	sc := bufio.NewScanner(f)
-	for sc.Scan() {
+	for n := 1; sc.Scan(); n++ {
 		line := sc.Text()
 		if i := strings.Index(line, "#"); i >= 0 {
 			line = line[:i]
@@ -177,11 +176,9 @@ func parseHosts(f *os.File, port string) ([]target, error) {
 		}
 		line = strings.TrimPrefix(strings.TrimPrefix(line, "https://"), "http://")
 		line = strings.TrimSuffix(line, "/")
-		t := target{host: line, port: port}
-		if h, p, err := net.SplitHostPort(line); err == nil {
-			t = target{host: h, port: p}
-		} else {
-			t.host = strings.Trim(line, "[]")
+		t, err := parseHostLine(line, port)
+		if err != nil {
+			return nil, fmt.Errorf("%s:%d: %w", f.Name(), n, err)
 		}
 		out = append(out, t)
 	}
@@ -225,9 +222,9 @@ func loadRoots(caFile string) (*x509.CertPool, error) {
 
 func main() {
 	var (
-		hostsFile  = flag.String("f", "tls-hosts", "file with hosts to scan, one per line")
-		targetList = flag.String("target", "", "comma-separated hostnames, IPv4/IPv6 addresses (optionally :port) and CIDR prefixes to scan, instead of -f")
-		port       = flag.Int("port", 443, "port for targets that do not name their own (host:port still wins)")
+		hostsFile  = flag.String("f", "tls-hosts", "file with hosts to scan, one per line (host, or \"host --port N\")")
+		targetList = flag.String("target", "", "comma-separated hostnames, IPv4/IPv6 addresses and CIDR prefixes to scan, instead of -f")
+		port       = flag.Int("port", 443, "port to scan; a hosts-file line may set its own with \"host --port N\"")
 		httpList   = flag.String("http", "", "comma-separated HTTP versions to test, one line each: 1, 2 (TCP) and 3 (QUIC over UDP); default: one TCP handshake offering h2 and http/1.1")
 		caFile     = flag.String("CAfile", "", "PEM bundle of trusted CA certificates (default: OS trust store)")
 		conc       = flag.Int("c", 50, "number of concurrent scans")

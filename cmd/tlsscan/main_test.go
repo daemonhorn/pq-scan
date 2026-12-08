@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -140,22 +141,13 @@ func TestScanConnectionRefused(t *testing.T) {
 }
 
 func TestParseHosts(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "hosts")
-	os.WriteFile(p, []byte("# c\n\nexample.com\nfoo.org:8443 # trailing\nhttps://bar.net/\n[::1]:444\n"), 0o644)
-	f, _ := os.Open(p)
-	defer f.Close()
-	got, err := parseHosts(f, "443")
+	got, err := readHosts(t, "# c\n\nexample.com\nfoo.org --port 8443 # trailing\nhttps://bar.net/\n::1 --port 444\n", "443")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []target{{host: "example.com", port: "443"}, {host: "foo.org", port: "8443"}, {host: "bar.net", port: "443"}, {host: "::1", port: "444"}}
-	if len(got) != len(want) {
-		t.Fatalf("got %v want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("[%d] got %v want %v", i, got[i], want[i])
-		}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %v want %v", got, want)
 	}
 }
 

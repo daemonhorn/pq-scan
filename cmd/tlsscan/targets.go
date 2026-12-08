@@ -45,9 +45,8 @@ func (it targetItem) covers(a netip.Addr, port string) bool {
 }
 
 // parseTargetSeq parses a -target value: a comma-separated list of hostnames,
-// IPv4 or IPv6 addresses, and CIDR prefixes. A hostname or address may carry a
-// port (example.com:8443, 192.0.2.1:8443, [2001:db8::1]:8443); otherwise, and
-// for every address in a prefix, port is used. Host bits in a prefix are
+// IPv4 or IPv6 addresses, and CIDR prefixes. Every target is scanned on port;
+// items cannot carry their own. Host bits in a prefix are
 // ignored (10.0.0.7/24 means 10.0.0.0/24). In IPv4 prefixes shorter than /31
 // the network and broadcast addresses are skipped. Every item is validated
 // before anything is returned; the targets themselves are produced lazily, in
@@ -127,25 +126,48 @@ func parseTargetList(s, port string) ([]target, error) {
 	return slices.Collect(seq), nil
 }
 
-// parseTarget parses one hostname or IP address, with an optional port.
+// parseTarget parses one hostname or IP address.
 func parseTarget(item, port string) (target, error) {
-	host := item
+	if err := rejectColonPort(item); err != nil {
+		return target{}, fmt.Errorf("-target: %w", err)
+	}
 	if a, err := netip.ParseAddr(strings.Trim(item, "[]")); err == nil {
 		return target{host: a.Unmap().String(), port: port}, nil
 	}
-	if h, p, err := net.SplitHostPort(item); err == nil {
-		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
-			return target{}, fmt.Errorf("-target: %q has an invalid port", item)
-		}
-		if a, err := netip.ParseAddr(h); err == nil {
-			return target{host: a.Unmap().String(), port: p}, nil
-		}
-		host, port = h, p
-	}
-	if !validHostname(host) {
+	if !validHostname(item) {
 		return target{}, fmt.Errorf("-target: %q is not a hostname, IP address or CIDR prefix", item)
 	}
-	return target{host: strings.ToLower(strings.TrimSuffix(host, ".")), port: port}, nil
+	return target{host: strings.ToLower(strings.TrimSuffix(item, ".")), port: port}, nil
+}
+
+// rejectColonPort refuses host:port: ports are given with --port.
+func rejectColonPort(s string) error {
+	if _, _, err := net.SplitHostPort(s); err == nil {
+		return fmt.Errorf("%q: give the port with --port, not host:port", s)
+	}
+	return nil
+}
+
+// parseHostLine parses one hosts-file line, without its comment: "host", or
+// "host --port N" to scan that host on a port other than port.
+func parseHostLine(line, port string) (target, error) {
+	f := strings.Fields(line)
+	switch {
+	case len(f) == 3 && f[1] == "--port":
+		n, err := strconv.Atoi(f[2])
+		if err == nil {
+			port, err = portString(n)
+		}
+		if err != nil {
+			return target{}, fmt.Errorf("%q is not a port number (1-65535)", f[2])
+		}
+	case len(f) != 1:
+		return target{}, fmt.Errorf(`%q: want "host" or "host --port N"`, line)
+	}
+	if err := rejectColonPort(f[0]); err != nil {
+		return target{}, err
+	}
+	return target{host: strings.Trim(f[0], "[]"), port: port}, nil
 }
 
 // validHostname reports whether s is a DNS name: dot-separated labels of
@@ -204,7 +226,7 @@ func portString(n int) (string, error) {
 
 // loadTargets returns the targets named by -target, or read from the -f
 // hosts file. The two options are mutually exclusive. port is used for every
-// target that does not name its own.
+// target, except hosts-file lines with their own --port.
 func loadTargets(hostsFile, targetList, port string) (iter.Seq[target], error) {
 	set := map[string]bool{}
 	flag.Visit(func(f *flag.Flag) { set[f.Name] = true })

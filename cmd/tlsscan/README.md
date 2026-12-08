@@ -31,9 +31,9 @@ bin/tlsscan -target cloudflare.com --http 1,2,3      # HTTP/1.1, HTTP/2 and HTTP
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-f` | `tls-hosts` | hosts file, one `host` or `host:port` per line; `#` comments allowed |
-| `-target` | none | comma-separated hostnames, IPv4/IPv6 addresses (each optionally `:port`) and CIDR prefixes to scan, instead of `-f` (mutually exclusive). See below |
-| `--port` | 443 | port for every target that does not name its own, from `-f` or `-target`; an explicit `host:port` wins |
+| `-f` | `tls-hosts` | hosts file, one `host` or `host --port N` per line; `#` comments allowed |
+| `-target` | none | comma-separated hostnames, IPv4/IPv6 addresses and CIDR prefixes to scan, instead of `-f` (mutually exclusive). See below |
+| `--port` | 443 | port for every target, from `-f` or `-target`; a hosts file line may set its own with `host --port N`. The `host:port` form is rejected |
 | `--http` | off | comma-separated HTTP versions to test, one line per host per version: `1` (or `1.1`), `2`, `3` (see below) |
 | `-CAfile` | OS trust store | PEM bundle of trusted roots; **replaces** the OS store |
 | `-c` | 50 | concurrent scans |
@@ -67,8 +67,8 @@ from <https://curl.se/ca/cacert.pem>). With `-CAfile`, every platform uses Go's 
 ### Target lists: `-target`
 
 `-target` scans the named targets instead of the hosts file. Each comma-separated item is a hostname, an IPv4 or
-IPv6 address, or a CIDR prefix. Hostnames and addresses may carry a port (`example.com:8443`, `192.0.2.1:8443`,
-`[2001:db8::1]:8443`); otherwise, and for every address in a prefix, the `--port` value (default 443) is used. Prefixes expand to every
+IPv6 address, or a CIDR prefix. Every target is scanned on the `--port` value (default 443);
+items cannot carry their own port, so scan different ports in separate runs or list them in a hosts file. Prefixes expand to every
 address in them, except that IPv4 prefixes shorter than /31 skip the network and broadcast addresses. Host bits
 are ignored (`10.0.0.7/24` scans `10.0.0.0/24`) and duplicates (including overlapping prefixes) are dropped.
 IPv4 prefixes are limited to a /16. IPv6 prefixes are not limited: a /48 works, and its addresses are generated
@@ -176,7 +176,7 @@ and, with `--cnsa-v1` / `--cnsa-v2`, `cnsa_v1` / `cnsa_v2` `{overall,checks[{nam
 Go 1.27 leaves ML-DSA out of the `signature_algorithms_cert` extension to work around faulty middleboxes
 ([go.dev/issue/82536](https://go.dev/issue/82536)). A server that enforces that list and has an ML-DSA certificate
 chain therefore refuses every Go handshake, as OpenSSL-based servers do (for example
-`test.openquantumsafe.org:6357`). `tlsscan` then probes the server with its own ClientHellos and, over TCP,
+`test.openquantumsafe.org` on port 6357). `tlsscan` then probes the server with its own ClientHellos and, over TCP,
 **decrypts the certificate with its own TLS 1.3 handshake** (`handshake.go`):
 
 ```

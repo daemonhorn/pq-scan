@@ -40,12 +40,12 @@ func (t target) String() string {
 	return hp
 }
 
-// parseHosts reads one host per line: "host", "host:port" or "[v6]:port".
-// Blank lines and '#' comments are ignored. A host without a port gets port.
+// parseHosts reads one host per line, "host" or "host --port N". Blank lines
+// and '#' comments (whole-line or trailing) are ignored.
 func parseHosts(f *os.File, port string) ([]target, error) {
 	var out []target
 	sc := bufio.NewScanner(f)
-	for sc.Scan() {
+	for n := 1; sc.Scan(); n++ {
 		line := sc.Text()
 		if i := strings.Index(line, "#"); i >= 0 {
 			line = line[:i]
@@ -54,9 +54,9 @@ func parseHosts(f *os.File, port string) ([]target, error) {
 		if line == "" {
 			continue
 		}
-		t := target{host: strings.Trim(line, "[]"), port: port}
-		if h, p, err := net.SplitHostPort(line); err == nil {
-			t = target{host: h, port: p}
+		t, err := parseHostLine(line, port)
+		if err != nil {
+			return nil, fmt.Errorf("%s:%d: %w", f.Name(), n, err)
 		}
 		out = append(out, t)
 	}

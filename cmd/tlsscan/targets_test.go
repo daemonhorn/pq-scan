@@ -81,26 +81,6 @@ func TestParseTargetListErrors(t *testing.T) {
 	}
 }
 
-func TestParseTargetListPorts(t *testing.T) {
-	for _, tc := range []struct{ in, host, port string }{
-		{"example.com", "example.com", "443"},
-		{"example.com:8443", "example.com", "8443"},
-		{"192.0.2.1:8443", "192.0.2.1", "8443"},
-		{"[2001:db8::1]:8443", "2001:db8::1", "8443"},
-		{"[::ffff:192.0.2.1]:8443", "192.0.2.1", "8443"},
-		{"2001:db8::1", "2001:db8::1", "443"},
-	} {
-		got, err := parseTargetList(tc.in, "443")
-		if err != nil || len(got) != 1 || got[0].host != tc.host || got[0].port != tc.port {
-			t.Errorf("parseTargetList(%q) = %+v, %v; want %s port %s", tc.in, got, err, tc.host, tc.port)
-		}
-	}
-	got, err := parseTargetList("example.com,example.com:443,example.com:8443", "443")
-	if err != nil || len(got) != 2 {
-		t.Errorf("same host, two ports: %+v, %v; want 2 targets", got, err)
-	}
-}
-
 func TestParseTargetSeqLargeV6(t *testing.T) {
 	// A /48 (2^80 addresses) is accepted and produced lazily.
 	seq, err := parseTargetSeq("example.com,2001:db8:1::/48", "443")
