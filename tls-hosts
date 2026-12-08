@@ -742,6 +742,10 @@ xing.com
 # Both still fail CNSA 2.0 on groups and cert; see README.
 test.openquantumsafe.org
 kms-fips.us-east-1.amazonaws.com
-# ML-DSA-87 certificate with MLKEM1024 only, added 2026-12-06. Go cannot complete the handshake,
-# so it reports CERT=WARN; see cmd/tlsscan/README.md.
+# ML-DSA-87 certificate with MLKEM1024 only, added 2026-12-06. Its test root is private, so the OS trust
+# store reports CERT=INVALID.
 test.openquantumsafe.org:6357
+# pq-scan test endpoints (testenv/setup.sh): 1443 is CNSA 1.0, 2443 is CNSA 2.0. Their test roots are private,
+# so the OS trust store reports CERT=INVALID; use -CAfile testenv/debian.nullcore.com-ca.pem.
+debian.nullcore.com:1443
+debian.nullcore.com:2443

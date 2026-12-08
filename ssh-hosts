@@ -6,3 +6,5 @@ bitbucket.org
 codeberg.org
 git.sr.ht
 ssh.dev.azure.com
+# pq-scan test endpoint (testenv/setup.sh): post-quantum key exchange only, no logins.
+debian.nullcore.com:2222

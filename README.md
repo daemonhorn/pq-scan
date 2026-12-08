@@ -41,10 +41,10 @@ they also accept `X25519MLKEM768`, and their certificates are ECDSA P-256 and RS
 No public host passed either CNSA version in the scan that found them, so these are near-misses, not passing examples.
 
 A third entry, `test.openquantumsafe.org:6357` (added 2026-12-06), accepts only `MLKEM1024` and has an ML-DSA-87
-server certificate. It reports `CERT=WARN` and `CNSA2=WARN[suite,cert]` because Go cannot complete a handshake with it
-(see the [`tlsscan` README](cmd/tlsscan/README.md#servers-go-cannot-handshake-with-certwarn)). That is not a near-pass:
-checked with OpenSSL on 2026-12-06, its intermediate certificate is signed with RSA/SHA-256 and its test root had
-expired on 2026-11-30.
+server certificate. Go cannot complete a handshake with it, so `tlsscan` reads the certificate with its
+[own handshake](cmd/tlsscan/README.md#servers-go-cannot-handshake-with). It reports `CERT=INVALID (untrusted issuer)`
+(its test root is private, and had expired on 2026-11-30) and `CNSA2=FAIL[cert]`: its intermediate certificate is
+signed with RSA/SHA-256.
 
 `go.mod` pins Go 1.27.4 for the ML-KEM-1024 groups, the negotiated-group API and ML-DSA certificate
 support in `crypto/tls`. With the default `GOTOOLCHAIN=auto`, a system Go that is 1.27.4 or newer is
@@ -70,6 +70,7 @@ cmd/sshscan/   SSH scanner
 tls-hosts      default TLS host list (+ tls-hosts.removed)
 ssh-hosts      default SSH host list
 vendor/        vendored dependencies
+testenv/       setup script and test CA roots for private PQ test endpoints
 ```
 
 The two tools share behavior, not code: the host-file parsing, IP-family handling and grade types in
