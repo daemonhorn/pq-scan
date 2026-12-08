@@ -3,9 +3,13 @@
 # 3.5), entirely as an unprivileged user under ~/pqlab. Safe to run again: keys
 # and certificates are kept, configs rewritten and services restarted.
 #
+# Port 2222 needs an sshd that no OpenSSH release provides: first build it with
+# build-oqs.sh and copy the result to ~/pqlab/oqs, as that script describes.
+#
 #   ssh debian.nullcore.com 'sh -s debian.nullcore.com' < testenv/setup.sh
 #
-#   2222  sshd   post-quantum key exchange only; nobody can log in
+#   1222  sshd   CNSA 1.0 (ECDH P-384), post-quantum preferred; nobody can log in
+#   2222  sshd   CNSA 2.0: ML-KEM-1024, ML-DSA-87, AES-256 (OQS fork); nobody can log in
 #   1443  nginx  CNSA 1.0 algorithms with a hybrid ML-KEM-1024 group
 #   2443  nginx  CNSA 2.0: TLS 1.3, ML-KEM-1024, ML-DSA-87, AES-256
 set -eu
@@ -14,6 +18,11 @@ HOST=${1:?usage: setup.sh hostname}
 LAB=$HOME/pqlab
 umask 077
 mkdir -p "$LAB/pki" "$LAB/pkg" "$LAB/ssh" "$LAB/nginx/tmp"
+OQS=$LAB/oqs
+if [ ! -x "$OQS/sshd" ]; then
+	echo "setup.sh: no sshd in $OQS; see testenv/build-oqs.sh" >&2
+	exit 1
+fi
 
 # nginx from the Debian archive, unpacked here. It uses the system's libssl,
 # but apt will not update the binary: delete $LAB/root and rerun to refresh it.
@@ -48,19 +57,20 @@ issue cnsa1 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -sha384
 issue cnsa2 -newkey mldsa87
 
 [ -f "$LAB/ssh/host_ecdsa" ] || ssh-keygen -q -t ecdsa -b 384 -N '' -f "$LAB/ssh/host_ecdsa"
+[ -f "$LAB/ssh/host_mldsa87" ] || "$OQS/ssh-keygen" -q -t ssh-mldsa-87 -N '' -f "$LAB/ssh/host_mldsa87"
 
-# This sshd runs as the current user, so it must never authenticate anyone:
+# These sshds run as the current user, so they must never authenticate anyone:
 # no password methods, no authorized keys, and no user allowed.
 # PerSourcePenalties is off so that repeated scans are not locked out.
-cat >"$LAB/ssh/sshd_config" <<EOF
-Port 2222
-HostKey $LAB/ssh/host_ecdsa
-PidFile $LAB/ssh/sshd.pid
-KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512
-HostKeyAlgorithms ecdsa-sha2-nistp384
+sshd_config() { # port, pid file name, key exchange methods, host key file and algorithm
+	cat <<EOF
+Port $1
+HostKey $LAB/ssh/$4
+PidFile $LAB/ssh/$2.pid
+KexAlgorithms $3
+HostKeyAlgorithms $5
 Ciphers aes256-gcm@openssh.com
 MACs hmac-sha2-512-etm@openssh.com
-UsePAM no
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 AuthorizedKeysFile none
@@ -74,6 +84,17 @@ MaxStartups 10:30:60
 PerSourcePenalties no
 LogLevel ERROR
 EOF
+}
+{
+	sshd_config 1222 sshd-cnsa1 mlkem768x25519-sha256,sntrup761x25519-sha512,ecdh-sha2-nistp384 \
+		host_ecdsa ecdsa-sha2-nistp384
+	echo 'UsePAM no'
+} >"$LAB/ssh/sshd_config_cnsa1"
+# The fork is built without PAM, and is told where its helper programs are.
+{
+	sshd_config 2222 sshd mlkem1024nistp384-sha384 host_mldsa87 ssh-mldsa-87
+	printf '%s\n' "SshdSessionPath $OQS/sshd-session" "SshdAuthPath $OQS/sshd-auth"
+} >"$LAB/ssh/sshd_config"
 
 tls_server() { # port, certificate name, protocols, groups
 	cat <<EOF
@@ -121,12 +142,13 @@ EOF
 cat >"$LAB/start.sh" <<EOF
 #!/bin/sh
 # (Re)starts the pq-scan test endpoints. Also run by cron at reboot.
-for f in $LAB/ssh/sshd.pid $LAB/nginx/nginx.pid; do
+for f in $LAB/ssh/sshd.pid $LAB/ssh/sshd-cnsa1.pid $LAB/nginx/nginx.pid; do
 	if [ -f "\$f" ] && kill "\$(cat "\$f")" 2>/dev/null; then
 		while [ -f "\$f" ]; do sleep 1; done
 	fi
 done
-/usr/sbin/sshd -f $LAB/ssh/sshd_config -E $LAB/ssh/sshd.log
+$OQS/sshd -f $LAB/ssh/sshd_config -E $LAB/ssh/sshd.log
+/usr/sbin/sshd -f $LAB/ssh/sshd_config_cnsa1 -E $LAB/ssh/sshd-cnsa1.log
 $LAB/root/usr/sbin/nginx -e $LAB/nginx/error.log -c $LAB/nginx/nginx.conf
 EOF
 chmod 700 "$LAB/start.sh"

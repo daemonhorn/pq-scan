@@ -67,10 +67,11 @@ none is negotiated with an AEAD cipher). Only an empty MAC list with all-AEAD ci
 
 ## Caveats
 
-- **Untested against real servers:** ML-KEM-1024 key exchange (`mlkem1024nistp384-sha384` from RFC 10042,
-  `mlkem1024-sha384` from draft-harrison-sshm-mlkem) and ML-DSA-87 host keys. No released OpenSSH offers them
-  by default, so those paths are covered by grading tests on synthetic server descriptions. OpenSSH 10.6's
-  default `ssh-mldsa44-ed25519` has been seen live. Key exchange matching is by name prefix.
+- **Little tested against real servers:** `mlkem1024nistp384-sha384` (RFC 10042) and `ssh-mldsa-87` host keys
+  have been seen live only from the Open Quantum Safe OpenSSH fork on the [test endpoint](../../testenv/setup.sh),
+  as no OpenSSH release offers them. `mlkem1024-sha384` (draft-harrison-sshm-mlkem) is covered only by grading
+  tests on synthetic server descriptions. OpenSSH 10.6's default `ssh-mldsa44-ed25519` has been seen live. Key
+  exchange matching is by name prefix.
 - Algorithm support is read, not exercised, so a misconfigured server could advertise something it
   then fails to negotiate.
 - Pre-authentication connections that drop are logged by some servers and may count against OpenSSH

@@ -6,5 +6,6 @@ bitbucket.org
 codeberg.org
 git.sr.ht
 ssh.dev.azure.com
-# pq-scan test endpoint (testenv/setup.sh): post-quantum key exchange only, no logins.
+# pq-scan test endpoints (testenv/setup.sh), no logins. 1222 is CNSA 1.0; 2222 is CNSA 2.0.
+debian.nullcore.com --port 1222
 debian.nullcore.com --port 2222

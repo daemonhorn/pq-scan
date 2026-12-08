@@ -70,7 +70,7 @@ cmd/sshscan/   SSH scanner
 tls-hosts      default TLS host list (+ tls-hosts.removed)
 ssh-hosts      default SSH host list
 vendor/        vendored dependencies
-testenv/       setup script and test CA roots for private PQ test endpoints
+testenv/       build and setup scripts and test CA roots for private PQ and CNSA test endpoints
 ```
 
 The two tools share behavior, not code: the host-file parsing, IP-family handling and grade types in
