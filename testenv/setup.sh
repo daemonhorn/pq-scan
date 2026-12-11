@@ -8,7 +8,7 @@
 #
 #   ssh debian.nullcore.com 'sh -s debian.nullcore.com' < testenv/setup.sh
 #
-#   1222  sshd   CNSA 1.0 (ECDH P-384), post-quantum preferred; nobody can log in
+#   1222  sshd   CNSA 1.0: ECDH P-384, no post-quantum; nobody can log in
 #   2222  sshd   CNSA 2.0: ML-KEM-1024, ML-DSA-87, AES-256 (OQS fork); nobody can log in
 #   1443  nginx  CNSA 1.0 algorithms with a hybrid ML-KEM-1024 group
 #   2443  nginx  CNSA 2.0: TLS 1.3, ML-KEM-1024, ML-DSA-87, AES-256
@@ -86,8 +86,7 @@ LogLevel ERROR
 EOF
 }
 {
-	sshd_config 1222 sshd-cnsa1 mlkem768x25519-sha256,sntrup761x25519-sha512,ecdh-sha2-nistp384 \
-		host_ecdsa ecdsa-sha2-nistp384
+	sshd_config 1222 sshd-cnsa1 ecdh-sha2-nistp384 host_ecdsa ecdsa-sha2-nistp384
 	echo 'UsePAM no'
 } >"$LAB/ssh/sshd_config_cnsa1"
 # The fork is built without PAM, and is told where its helper programs are.
