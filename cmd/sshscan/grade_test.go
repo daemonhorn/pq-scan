@@ -55,6 +55,10 @@ func TestGradeMLDSAHostKey(t *testing.T) {
 		{"ssh-mldsa87-p384", gWarn, gWarn}, {"ssh-mldsa87-p384-cert", gWarn, gWarn},
 		{"ssh-mldsa44-ed25519", gFail, gFail}, {"ssh-mldsa44-ed25519-cert", gFail, gFail},
 		{"ssh-mldsa44-ed25519@openssh.com", gFail, gFail},
+		// Open Quantum Safe fork: the classical algorithm comes first. Only pure ML-DSA-87 passes.
+		{"ssh-ecdsa-nistp521-mldsa-87", gWarn, gWarn}, {"ssh-ecdsa-nistp521-mldsa-87-cert-v01@openssh.com", gWarn, gWarn},
+		{"ssh-ecdsa-nistp384-mldsa-65", gFail, gFail}, {"ssh-ecdsa-nistp256-mldsa-44", gFail, gFail},
+		{"ssh-rsa3072-mldsa-44", gFail, gFail},
 	} {
 		if g, n := gradeHostKey(tc.alg, 0, 1); g != tc.v1 {
 			t.Errorf("v1 %s = %s (%s), want %s", tc.alg, g, n, tc.v1)
@@ -72,6 +76,9 @@ func TestGradeMLDSANotes(t *testing.T) {
 	}
 	if _, n := gradeHostKey("ssh-mldsa87-p384", 0, 2); !strings.Contains(n, "composite") {
 		t.Errorf("ssh-mldsa87-p384 note = %q", n)
+	}
+	if _, n := gradeHostKey("ssh-ecdsa-nistp521-mldsa-87", 0, 2); !strings.Contains(n, "composite") || !strings.Contains(n, "ecdsa-nistp521") {
+		t.Errorf("ssh-ecdsa-nistp521-mldsa-87 note = %q", n)
 	}
 	for base, want := range map[string]string{
 		"ecdsa-sha2-nistp384-cert-v01@openssh.com": "ecdsa-sha2-nistp384",

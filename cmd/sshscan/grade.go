@@ -116,20 +116,21 @@ type hostKeyInfo struct {
 // mldsaRE matches the ML-DSA parameter set in a host key name, and the
 // classical half of a composite: ssh-mldsa-87 (draft-sfluhrer-ssh-mldsa,
 // golang.org/x/crypto/ssh), ssh-mldsa87-p384 and ssh-mldsa44-ed25519
-// (draft-ietf-sshm-composite-sigs, OpenSSH 10.6), and the older ssh-mldsa87 /
-// ml-dsa-87 spellings.
-var mldsaRE = regexp.MustCompile(`ml-?dsa-?(44|65|87)(?:-([a-z0-9]+))?$`)
+// (draft-ietf-sshm-composite-sigs, OpenSSH 10.6), the older ssh-mldsa87 /
+// ml-dsa-87 spellings, and the Open Quantum Safe fork's composites, which put
+// the classical algorithm first: ssh-ecdsa-nistp521-mldsa-87.
+var mldsaRE = regexp.MustCompile(`^(?:ssh-)?(.*?)-?ml-?dsa-?(44|65|87)(?:-([a-z0-9]+))?$`)
 
 // parseMLDSA returns the ML-DSA parameter set (44, 65 or 87) of a host key
 // name with its certificate and @domain suffixes removed, and the classical
-// partner of a composite ("p384", "ed25519"), or "" for pure ML-DSA.
-// ok is false if the name is not ML-DSA.
+// partner of a composite ("p384", "ed25519", "ecdsa-nistp521"), or "" for pure
+// ML-DSA. ok is false if the name is not ML-DSA.
 func parseMLDSA(base string) (level, partner string, ok bool) {
 	m := mldsaRE.FindStringSubmatch(base)
 	if m == nil {
 		return "", "", false
 	}
-	return m[1], m[2], true
+	return m[2], m[1] + m[3], true // a name has a classical prefix or suffix, not both
 }
 
 // hostKeyBase strips the domain and certificate suffixes from a host key

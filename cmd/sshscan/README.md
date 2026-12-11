@@ -48,14 +48,15 @@ Grades are PASS / WARN / FAIL; a host's overall grade is its worst check.
 | `ver` | `SSH-2.0` passes; an `SSH-1.99` banner (also speaks SSHv1) fails | same |
 | `kex` | `ecdh-sha2-nistp384` or `diffie-hellman-group15..18-sha512` (DH >= 3072) passes; `nistp521` only warns | any `mlkem1024*` method passes; ML-KEM-768 / `sntrup761` only, or classical only, fails |
 | `kexweak` | fails if anything non-approved is advertised: `curve25519-*`, `ecdh-sha2-nistp256`, `group14` and smaller, any SHA-1 method. `ecdh-sha2-nistp521` and `diffie-hellman-group-exchange-sha256` (modulus size not visible) warn. PQ methods are ignored | fails if anything other than `mlkem1024*` is advertised, including classical P-384 and ML-KEM-768 hybrids |
-| `hostkey` | worst advertised algorithm. `ecdsa-sha2-nistp384` passes; `rsa-sha2-512` passes at RSA >= 3072, warns at 2048; `nistp521`, ML-DSA-87 and composite ML-DSA-87 warn; `nistp256`, Ed25519, DSA, `ssh-rsa` (SHA-1), `rsa-sha2-256`, ML-DSA-44/65 fail | `ssh-mldsa-87` passes; composite ML-DSA-87 (`ssh-mldsa87-p384`) and classical `nistp384`/`nistp521`/RSA >= 3072 warn; everything else fails, including ML-DSA-44/65 and `ssh-mldsa44-ed25519` |
+| `hostkey` | worst advertised algorithm. `ecdsa-sha2-nistp384` passes; `rsa-sha2-512` passes at RSA >= 3072, warns at 2048; `nistp521`, ML-DSA-87 and composite ML-DSA-87 warn; `nistp256`, Ed25519, DSA, `ssh-rsa` (SHA-1), `rsa-sha2-256`, ML-DSA-44/65 fail | `ssh-mldsa-87` passes; composite ML-DSA-87 (`ssh-mldsa87-p384`, `ssh-ecdsa-nistp521-mldsa-87`) and classical `nistp384`/`nistp521`/RSA >= 3072 warn; everything else fails, including ML-DSA-44/65 and `ssh-mldsa44-ed25519` |
 | `cipher` | `aes256-gcm@openssh.com` / `aes256-ctr` / `AEAD_AES_256_GCM`: only those passes; approved plus others (AES-128, ChaCha20, ...) warns; none approved fails | same |
 | `mac` | `hmac-sha2-512[-etm@openssh.com]` / `AEAD_AES_256_GCM`: same shape as `cipher`; an empty MAC list passes when every cipher is AEAD | same |
 
 `hmac-sha2-512` is accepted under CNSA 1.0 although Table II names SHA-384, because SSH defines no SHA-384 MAC.
 ML-DSA host keys are matched by parameter set across the spellings in use: `ssh-mldsa-87` (draft-sfluhrer-ssh-mldsa,
 Go's x/crypto/ssh, and the CNSA 2.0 SSH profile draft-becker-cnsa2-ssh-profile), the composites `ssh-mldsa44-ed25519`
-(OpenSSH 10.6 default) and `ssh-mldsa87-p384` (draft-ietf-sshm-composite-sigs), and older `ssh-mldsa87` / `ml-dsa-87`,
+(OpenSSH 10.6 default) and `ssh-mldsa87-p384` (draft-ietf-sshm-composite-sigs), the Open Quantum Safe fork's composites,
+which name the classical algorithm first (`ssh-ecdsa-nistp521-mldsa-87`), and older `ssh-mldsa87` / `ml-dsa-87`,
 each with or without a `-cert`, `-cert-v01@openssh.com` or `-cert-v01@golang.org` suffix. The CNSA 2.0 SSH profile
 (draft-becker-cnsa2-ssh-profile-07) itself writes `ssh-mldsa87` in §4 and `ssh-mldsa-87` in Appendix A.2; both pass.
 A composite on ML-DSA-87 warns under CNSA 2.0: the profile allows only ML-DSA-87 and says any other algorithm
